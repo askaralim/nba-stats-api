@@ -30,6 +30,16 @@ function gameScore(p) {
     3*p.dreb + 10*p.stl + 7*p.ast + 7*p.blk - 4*p.pf - 10*p.tov) / 10;
 }
 
+function easternDay(date) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(new Date(date));
+}
+
+function didNotPlay(a, keys) {
+  // ESPN sometimes sets didNotPlay=false for inactive placeholders.
+  return a.didNotPlay || (a.active === false && !a.starter &&
+    a.stats[keys.indexOf('minutes')] === '--' && a.stats.every(v => ['--','0','0-0'].includes(v)));
+}
+
 function transform(event, summary) {
   const game_id = event.id;
   const { header, boxscore } = summary;
@@ -59,7 +69,7 @@ function transform(event, summary) {
     const group = boxscore.players.find(t => t.team.id === team_id).statistics[0];
     const rows = [];
     for (const a of group.athletes) {
-      if (a.didNotPlay) continue;
+      if (didNotPlay(a, group.keys)) continue;
       assert.equal(a.stats.length, group.keys.length);
       const player_id = a.athlete.id;
       assert(player_id && !players.some(p => p.player_id === player_id));
@@ -80,7 +90,7 @@ function transform(event, summary) {
   }
   const playerTeams = new Map(player_games.map(p => [p.player_id, p.team_id]));
   const game = { game_id, season_end_year: header.season.year, phase: header.season.type,
-    day_et: '2026-12-12', start_at: match.date, status: match.status.type.name,
+    day_et: easternDay(match.date), start_at: match.date, status: match.status.type.name,
     away_id: sides[0].team.id, home_id: sides[1].team.id, away_score: scores[0], home_score: scores[1],
     periods, ...analyze(summary.plays, sides.map(c => c.team.id), periods, playerTeams) };
   return { teams, players, games: [game], team_games, player_games };
@@ -88,7 +98,7 @@ function transform(event, summary) {
 
 async function read(path) {
   const res = await fetch(base + path, { signal: AbortSignal.timeout(20000) });
-  if (!res.ok) throw new Error(path + ' HTTP ' + res.status);
+  if (!res.ok) throw Object.assign(new Error(path + ' HTTP ' + res.status), { status: res.status });
   return res.json();
 }
 
@@ -104,4 +114,4 @@ async function collect() {
   return batch;
 }
 
-module.exports = { transform, collect, gameScore, ids };
+module.exports = { transform, collect, gameScore, ids, easternDay, read, didNotPlay };

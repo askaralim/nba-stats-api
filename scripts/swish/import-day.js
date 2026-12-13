@@ -62,7 +62,9 @@ async function main() {
   }
 }
 
-main().catch(err => {
+module.exports = { save };
+
+if (require.main === module) main().catch(err => {
   console.error(err.message);
   process.exitCode = 1;
 });

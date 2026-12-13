@@ -39,3 +39,31 @@ it('reproduces the Murray comparison score without a win bonus', () => {
   expect(sample.gameScore({ pts:31,fgm:11,fga:18,fta:5,ftm:4,oreb:0,dreb:5,
     stl:2,ast:4,blk:1,pf:2,tov:0 })).toBe(28.6);
 });
+
+import season from '../../scripts/swish/season.js';
+import scoring from '../../utils/transform/playerScoring.js';
+
+it('uses Eastern game days across DST and validates the backfill range', () => {
+  expect(sample.easternDay('2026-10-31T04:30Z')).toBe('2026-10-31');
+  expect(sample.easternDay('2026-11-02T04:30Z')).toBe('2026-11-01');
+  expect(season.dates('2026-10-31','2026-11-02')).toEqual(['2026-10-31','2026-11-01','2026-11-02']);
+  expect(() => season.dates('2026-11-31','2026-12-02')).toThrow();
+});
+it('only imports finals in the selected regular season', () => {
+  const event = { season:{ year:2027,type:2 }, status:{ type:{ name:'STATUS_FINAL' } } };
+  expect(season.eligible(event)).toBe(true);
+  expect(season.eligible({ ...event,season:{ year:2027,type:1 } })).toBe(false);
+  expect(season.eligible({ ...event,status:{ type:{ name:'STATUS_IN_PROGRESS' } } })).toBe(false);
+});
+it('distinguishes the ESPN inactive placeholder from zero rounded minutes', () => {
+  const row = { active:false,reason:"COACH'S DECISION",stats:['--','0','0-0'] };
+  const keys = ['minutes','points','fg'];
+  expect(sample.didNotPlay(row,keys)).toBe(true);
+  expect(sample.didNotPlay({ ...row,reason:null },keys)).toBe(true);
+  expect(sample.didNotPlay({ ...row,stats:['0','0','0-0'] },keys)).toBe(false);
+  expect(sample.didNotPlay({ ...row,stats:['--','2','1-1'] },keys)).toBe(false);
+});
+it('adds exactly two GIS points for the win', () => {
+  const p = { stats:{ points:'28', rebounds:'17', assists:'2' } };
+  expect(scoring.calculateGIS(p,true) - scoring.calculateGIS(p,false)).toBeCloseTo(2);
+});
