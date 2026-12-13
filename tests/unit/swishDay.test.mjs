@@ -67,3 +67,17 @@ it('adds exactly two GIS points for the win', () => {
   const p = { stats:{ points:'28', rebounds:'17', assists:'2' } };
   expect(scoring.calculateGIS(p,true) - scoring.calculateGIS(p,false)).toBeCloseTo(2);
 });
+
+import { recap } from '../../scripts/swish/recap.js';
+
+it('keeps away/home order and separates overtime from second-half totals', () => {
+  const game = { game_id:'g', away_id:'A', home_id:'B', away_score:105, home_score:103,
+    periods:[[20,30],[25,20],[25,20],[30,30],[5,3]], event_quality:'verified',
+    highlights:[{ kind:'lead', side:0, player:'p', quarter:5, clock:'4.0', before:[103,103], after:[105,103] }] };
+  const rows = ['A','B'].map(team_id => ({ game_id:'g', team_id, player_id:team_id, gis:'20' }));
+  const result = quality => recap({ ...game,event_quality:quality },rows,new Map([['p','Player']]));
+  expect(result('verified')).toMatchObject({ winner:'A', final:[105,103], secondHalf:[55,50],
+    overtime:[[5,3]], moments:[{ player:'Player', clock:'4.0' }] });
+  expect(result('reconstructed').moments).toEqual([]);
+  expect(result('unverified').moments).toEqual([]);
+});
