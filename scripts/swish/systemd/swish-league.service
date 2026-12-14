@@ -3,6 +3,7 @@ Description=Swish standings and season leaders
 After=network-online.target
 
 [Service]
+Environment=SWISH_DB_POOL_MAX=1
 Type=oneshot
 User=swish
 Group=swish

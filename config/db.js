@@ -41,10 +41,12 @@ const isConfigured = Boolean(connectionConfig);
 let pool = null;
 
 if (isConfigured) {
+  const max = Number(process.env.SWISH_DB_POOL_MAX || 20);
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error('Invalid SWISH_DB_POOL_MAX');
   pool = new Pool(
     withSslForRailway({
       ...connectionConfig,
-      max: 20,
+      max,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000,
     })
