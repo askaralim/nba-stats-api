@@ -273,17 +273,21 @@ class NBAService {
 
   /**
    * Get today's top performers by GIS (from game summary/boxscore)
-   * Fetches game details for each started game, computes GIS, returns top 3-5
+   * Fetches game details for each started game, computes GIS, returns top five or all ranked players
    * @param {string} date - Date in YYYYMMDD format
    * @returns {Promise<Object>} { mode, performers, hasFinishedGames }
    */
-  async getTodayTopPerformersByGIS(date = null) {
+  async getTodayTopPerformersByGIS(date = null, includeAll = false) {
     const dateStr = date || this.formatDateForAPI(new Date());
     const cacheKey = `today_top_gis_${dateStr}`;
+    const select = data => includeAll ? data : {
+      ...data,
+      performers: data.performers.slice(0, 5).map(player => ({ ...player }))
+    };
     const cached = this.cache.get(cacheKey);
 
-    if (cached && Date.now() - cached.timestamp < 300000) {
-      return cached.data;
+    if (cached && Date.now() - cached.timestamp < (includeAll ? 60000 : 300000)) {
+      return select(cached.data);
     }
 
     try {
@@ -354,8 +358,7 @@ class NBAService {
       }
 
       const topPerformers = allPlayers
-        .sort((a, b) => (b.gis || 0) - (a.gis || 0))
-        .slice(0, 5);
+        .sort((a, b) => (b.gis || 0) - (a.gis || 0));
 
       const result = {
         mode: 'gis',
@@ -364,7 +367,7 @@ class NBAService {
       };
 
       this.cache.set(cacheKey, { data: result, timestamp: Date.now() });
-      return result;
+      return select(result);
     } catch (error) {
       logger.error({ component: 'nbaService', task: 'topPerformersByGIS', err: error }, 'Error fetching today top performers by GIS');
       return {

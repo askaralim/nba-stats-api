@@ -544,17 +544,18 @@ const TODAY_TOP_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min
 router.get('/nba/todayTopPerformers',
   asyncHandler(async (req, res) => {
     const { date, insight: insightParam } = req.query;
-    const skipInsight = insightParam === 'false' || insightParam === '0';
+    const includeAll = req.query.scope === 'all';
+    const skipInsight = includeAll || insightParam === 'false' || insightParam === '0';
 
     const cacheKey = `today_top_performers_${date || 'today'}`;
-    const cached = responseCache.get(cacheKey, TODAY_TOP_CACHE_TTL_MS);
+    const cached = !includeAll && responseCache.get(cacheKey, TODAY_TOP_CACHE_TTL_MS);
     if (cached) {
       return sendSuccess(res, cached, null, 200, { version: 'v1' });
     }
 
     let result;
     try {
-      result = await nbaService.getTodayTopPerformersByGIS(date);
+      result = await nbaService.getTodayTopPerformersByGIS(date, includeAll);
     } catch (error) {
       logger.error({ component: 'route', task: 'topPerformers', errorMessage: error.message }, 'Error fetching today top performers');
       result = { mode: 'gis', performers: [], hasFinishedGames: false };
@@ -588,7 +589,7 @@ router.get('/nba/todayTopPerformers',
       }
     }
 
-    responseCache.set(cacheKey, result, TODAY_TOP_CACHE_TTL_MS);
+    if (!includeAll) responseCache.set(cacheKey, result, TODAY_TOP_CACHE_TTL_MS);
     sendSuccess(res, result, null, 200, { version: 'v1' });
   })
 );
