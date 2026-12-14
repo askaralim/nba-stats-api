@@ -13,7 +13,7 @@ Monorepo documentation index: [`../docs/README.md`](../docs/README.md).
 - **Team Information**: Team details, leaders, recent games, and schedules
 - **Team Standings**: Current NBA standings with pre-formatted display values
 - **Home Dashboard**: Aggregated data for home page (top performers, season leaders)
-- **News Feed**: NBA news from Twitter/X
+- **News Feed** — ESPN NBA summaries translated into Chinese on ECS via `/api/v2/nba/translated-news`
 - **Caching**: In-memory caching for improved performance and reduced API calls
 
 ## Tech Stack
@@ -84,23 +84,25 @@ CORS_ORIGIN=http://localhost:5173
 **Note**: 
 - The `.env` file is gitignored and won't be committed to the repository
 - The project uses `dotenv` to automatically load environment variables from `.env` file
-- For production (Railway), set environment variables in the Railway dashboard instead of using `.env`
+- Swish production runs on [ECS](#deployment). Keep production configuration in the service environment. For local testing, set `DISABLE_NEWS_CRON=true` and `DISABLE_PUSH_CRON=true` to avoid running duplicate jobs.
 
 ### Push notifications (Swish / Expo)
 
 - `POST /api/v1/notifications/register` stores Expo push tokens. With **PostgreSQL** configured, tokens persist in table `push_tokens` (run `migrations/003_create_push_tokens.sql` on your DB). Without a DB, tokens are kept in memory only (lost on restart; not shared across instances).
-- `DISABLE_PUSH_CRON=true` disables the minutely job that sends “close game” and “MVP GIS” alerts—useful until APNs/Expo delivery is verified.
+- `POST /api/v1/notifications/unregister` accepts the current Expo token in the JSON body and returns `data.registered=false` on success. The mobile switch waits for this response before clearing its local preference.
+- **Delivery remains paused** with `DISABLE_PUSH_CRON=true`. Registration and opt-out remain available. The old scheduler and subscription transfer are unconfirmed. Keep delivery paused until the owner approves resuming it after those checks.
+- When enabled, checks run every minute for all subscribers. A final can trigger an MVP alert only if this process observed the game live within the previous 15 minutes. Deduplication is in memory. One active scheduler is essential.
 - Season defaults for standings / ESPN stats scraping: `config/seasonDefaults.js` or env `NBA_STANDINGS_SEASON_YEAR`, `NBA_STANDINGS_SEASON_TYPE`, `NBA_ESPN_STATS_SEASON`.
 
 ### Database (PostgreSQL)
 
 Optional but recommended for production: **news v2**, **push tokens**, **cached team basics** (`teams`), **cached standings** (`standings_snapshot_meta`, `standings_entries`), and **league calendar phase** (`league_seasons`). When Postgres is configured, **`GET /api/v1/nba/teams`** (used by Swish and other clients) fills and then serves the full team list from the DB when all 30 rows exist and are within TTL — no client changes. **`GET /api/v1/nba/teams/:abbrev`** upserts one row after each ESPN fetch. **`GET /api/v1/nba/standings`** persists a snapshot after each ESPN fetch and can serve from the DB within a short TTL (see `standingsService`). **`GET .../teams/by-id/:teamId`** is optional for diagnostics or future callers.
 
-- **`DATABASE_URL`** (or `PGHOST` / `PGUSER` / `PGPASSWORD` / `PGDATABASE`) — see [`.env.example`](./.env.example). Railway public proxies (`*.rlwy.net`) use TLS; the pool applies `ssl` automatically via [`config/pgConnectionOptions.js`](./config/pgConnectionOptions.js).
+- ECS uses private PostgreSQL 17 RDS. Verify the target and `search_path=swish_v1,public` before applying reviewed migrations. Never copy a development database URL into production.
 - **Migrations** (from repo root `nba-stats-api/`):
   - `npm run migrate` — runs every `migrations/*.sql` in lexical order.
   - `npm run migrate:league-seasons` — runs only [`migrations/004_create_league_seasons.sql`](./migrations/004_create_league_seasons.sql).
-- **Railway deploy:** After pulling new commits that add or change files under `migrations/`, run **`npm run migrate`** once against production (Railway CLI shell, one-off deploy command, or a release-phase step). The app does not auto-run migrations on boot — apply them explicitly so schema matches code.
+- The app does not auto-run migrations on boot.
 - **`league_seasons`** — one row with `is_current = true` drives `seasonMeta` / postseason UI when present (see [`../docs/API_V1_SCHEMAS.md`](../docs/API_V1_SCHEMAS.md)). Flip phase with SQL `UPDATE` (examples in the migration file comments).
 - **`GET /api/v1/app/config`** — returns `leagueSeason` (ESPN-shaped summary) or `null` if no DB row / DB off.
 
@@ -471,7 +473,9 @@ GET /api/nba/home?date=20251210
 
 ### News
 
-#### Get NBA News
+Use `GET /api/v2/nba/translated-news` for completed translations. The following example describes the deprecated feed.
+
+#### Legacy news
 ```
 GET /api/nba/news
 ```
@@ -515,7 +519,24 @@ The API returns data in consistent, well-structured formats. See frontend data m
 
 ## Deployment
 
-### Railway Deployment
+### Swish production on ECS
+
+Deployment snapshot, 2026-12-14, code `7b69c51` on `codex-improve-openai-insights`. Nginx serves `https://api.swishinsight.com` and proxies API requests to `swish-api.service` on loopback port 3101. A Git push alone does not deploy the ECS service. Railway job shutdown remains unverified.
+
+| Workload | Configuration and behavior |
+| --- | --- |
+| Finished games | `swish-finals.timer` runs separately every 15 minutes. `SWISH_RDS_FINALS=true` enables reads of collected finals. |
+| Game recaps | `GET /api/v1/nba/games/:gameId/summary` generates on demand. Inspect `data.source` for `ai`, `stats` or `fallback`. A successful HTTP response alone does not prove model use. |
+| Daily rankings | `GET /api/v1/nba/todayTopPerformers?date=20261214&scope=all&insight=false` returns the full available list without per-player AI. Omitting the scope retains the five-player default. |
+| News | `DISABLE_NEWS_CRON=false`, `NEWS_SOURCE=espn`. Fetch up to ten summaries every five minutes, deduplicate by source ID and translate up to five pending items every three minutes by default. The legacy feed remains the code path when the source is unset. |
+| Notifications | `DISABLE_PUSH_CRON=true`. Test via mocks in `tests/unit/ecsJobs.test.mjs`. Do not send a test broadcast. |
+
+Keep the RDS connection separate from the root-only AI environment file. Required AI settings for this deployment are `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GPT_MODEL`, `GPT_MAX_TOKENS` and `GPT_TEMPERATURE`. Keep values out of Git and logs.
+
+Before deploying, run `npm test` and `npm run lint`, record the commit and back up affected files. After restart check service health, a known game, completed translations and the push pause flag. Restore the saved files and configuration on failure. Keep the pause in effect through rollback.
+
+<details>
+<summary>Historical Railway setup, superseded for Swish</summary>
 
 1. **Install Railway CLI** (optional but recommended):
    ```bash
@@ -543,6 +564,8 @@ The API returns data in consistent, well-structured formats. See frontend data m
 5. **Get Your API URL**:
    - Railway will provide a URL like: `https://your-app-name.up.railway.app`
    - Use this URL in your frontend's `VITE_API_URL` environment variable
+
+</details>
 
 ### Other Deployment Options
 
