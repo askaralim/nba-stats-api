@@ -224,6 +224,10 @@ async function getGameSummaryPayload(gameId) {
       };
     } catch (aiError) {
       logger.error({ component: 'route', task: 'aiSummary', errorMessage: aiError.message }, 'AI summary generation failed');
+      if (process.env.SWISH_RDS_FINALS === 'true') {
+        const recap = await require('../services/swishFinals').summary(gameId).catch(() => null);
+        if (recap) return recap;
+      }
       if (boxscore.gameStory) {
         const fallbackSummary = boxscore.gameStory.summary;
         gameSummaryCache.set(gameId, fallbackSummary, 'fallback');
@@ -750,6 +754,17 @@ router.post('/notifications/register',
     }
     await pushNotificationService.registerToken(token, typeof platform === 'string' ? platform : '');
     sendSuccess(res, { registered: true }, null, 200, { version: 'v1' });
+  })
+);
+
+router.post('/notifications/unregister',
+  asyncHandler(async (req, res) => {
+    const token = req.body?.token;
+    if (typeof token !== 'string' || token.trim().length < 25 || token.length > 512) {
+      throw new ValidationError('Missing or invalid push token');
+    }
+    await pushNotificationService.unregisterToken(token);
+    sendSuccess(res, { registered: false }, null, 200, { version: 'v1' });
   })
 );
 

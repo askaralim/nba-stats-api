@@ -130,7 +130,7 @@ class WebServer {
       } catch (err) {
         logger.error({ component: 'cron', task: 'newsIngestion', err }, 'News ingestion: failed');
       }
-    }));
+    }, { noOverlap: true }));
 
     if (process.env.DISABLE_NEWS_CRON !== 'true') register(cron.schedule('*/3 * * * *', async () => {
       if (this.shuttingDown) return;
@@ -143,7 +143,7 @@ class WebServer {
       } catch (err) {
         logger.error({ component: 'cron', task: 'newsTranslation', err }, 'News translation: failed');
       }
-    }));
+    }, { noOverlap: true }));
 
     register(cron.schedule('*/2 * * * *', async () => {
       if (this.shuttingDown) return;
@@ -187,7 +187,7 @@ class WebServer {
       } catch (err) {
         logger.error({ component: 'cron', task: 'pushNotifications', err }, 'Push notification check failed');
       }
-    }));
+    }, { noOverlap: true }));
 
     logger.info({ component: 'cron' }, 'Cron jobs initialized: news ingest 5m, translation 3m, games 2m, standings 30m, team info 30m, push 1m');
   }

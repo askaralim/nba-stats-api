@@ -1,7 +1,7 @@
 /**
  * News Ingestion Service
  * Fetches raw news from sources, normalizes, deduplicates, and inserts into DB
- * Phase 1: Twitter/Nitter only
+ * Use ESPN headlines on ECS, where the original feed is unavailable.
  */
 
 const crypto = require('crypto');
@@ -128,8 +128,27 @@ async function insertNews(rows) {
   }
 }
 
+async function fetchEspnRows() {
+  const response = await fetch('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news?limit=10', {
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error(`ESPN news HTTP ${response.status}`);
+  const { articles } = await response.json();
+  return articles.filter(a => a.id && a.headline && a.description?.trim() && Date.parse(a.published))
+    .map(a => ({
+      source_id: `espn_${a.id}`,
+      source_type: 'espn',
+      original_title: a.headline,
+      original_content: a.description,
+      original_source_url: a.links?.web?.href || null,
+      original_author: a.byline || 'ESPN',
+      published_at: new Date(a.published),
+      translation_status: 'pending'
+    }));
+}
+
 /**
- * Run full ingestion: fetch tweets, normalize, dedupe, insert
+ * Run full ingestion: fetch articles, normalize, dedupe, insert
  * @param {Object} options - { maxRetries?: number }
  * @returns {Promise<{ success: boolean, inserted: number, skipped: number, error?: string }>}
  */
@@ -138,15 +157,10 @@ async function runIngestion(options = {}) {
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      logger.info({ component: 'newsIngestion', attempt, maxRetries }, 'Fetching tweets');
-      const tweets = await newsService.getShamsTweets();
-
-      if (!tweets || tweets.length === 0) {
-        logger.warn({ component: 'newsIngestion' }, 'No tweets fetched');
-        return { success: true, inserted: 0, skipped: 0 };
-      }
-
-      const rows = tweets.map(normalizeTweet);
+      const rows = process.env.NEWS_SOURCE === 'espn'
+        ? await fetchEspnRows()
+        : (await newsService.getShamsTweets()).map(normalizeTweet);
+      if (!rows.length) logger.warn({ component: 'newsIngestion' }, 'No news fetched');
       const { inserted, skipped } = await insertNews(rows);
 
       logger.info({ component: 'newsIngestion', inserted, skipped }, 'Ingestion run complete');

@@ -29,6 +29,8 @@ const memoryTokens = new Set();
 const closeGameAlerted = new Set();
 /** @type {Set<string>} */
 const mvpNotified = new Set();
+// Only notify on a live-to-final transition observed by this process.
+const liveGames = new Map();
 
 /**
  * @param {string} token
@@ -50,7 +52,8 @@ async function registerToken(token, platform) {
       );
       return;
     } catch (e) {
-      logger.error({ component: 'push', errorMessage: e.message }, 'DB register failed (run migrations/003 if missing)');
+      logger.error({ component: 'push', code: e.code }, 'DB register failed');
+      throw e;
     }
   }
 
@@ -59,6 +62,12 @@ async function registerToken(token, platform) {
     memoryTokens.delete(first);
   }
   memoryTokens.add(t);
+}
+
+async function unregisterToken(token) {
+  const t = token.trim();
+  if (db.isConfigured) await db.query('DELETE FROM push_tokens WHERE token = $1', [t]);
+  memoryTokens.delete(t);
 }
 
 async function getRecipientTokens() {
@@ -193,7 +202,12 @@ async function runScheduledChecks() {
   const recipientCount = await getTokenCount();
   if (recipientCount === 0) return;
 
-  const dateKey = nbaService.formatDateForAPI(new Date());
+  // ESPN groups the evening slate by US date, including games ending after midnight.
+  const dateKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' })
+    .format(new Date()).replace(/-/g, '');
+  for (const [id, seen] of liveGames) {
+    if (Date.now() - seen > 15 * 60000) liveGames.delete(id);
+  }
 
   let scoreboardData;
   try {
@@ -220,6 +234,7 @@ async function runScheduledChecks() {
     const away = game.awayTeam?.abbreviation || '';
     const home = game.homeTeam?.abbreviation || '';
 
+    if (game.gameStatus === 2) liveGames.set(gameId, Date.now());
     if (game.gameStatus === 2 && game.period >= 4) {
       const sec = parseClockToSeconds(game.gameClock);
       const awayScore = game.awayTeam?.score;
@@ -257,13 +272,14 @@ async function runScheduledChecks() {
       }
     }
 
-    if (game.gameStatus === 3) {
+    if (game.gameStatus === 3 && liveGames.has(gameId)) {
       const key = `${dateKey}_${gameId}_mvp`;
       if (!mvpNotified.has(key)) {
         const top = await getTopGisPlayerForGame(gameId);
         const minGis = Number(process.env.PUSH_MVP_MIN_GIS) || 30;
         if (top && top.gis >= minGis) {
           mvpNotified.add(key);
+          liveGames.delete(gameId);
           const awayTeam = game.awayTeam;
           const homeTeam = game.homeTeam;
           const awayLabel = teamDisplayLabel(awayTeam) || awayTeam?.abbreviation || '客场';
@@ -317,6 +333,7 @@ async function runScheduledChecks() {
 
 module.exports = {
   registerToken,
+  unregisterToken,
   getTokenCount,
   runScheduledChecks,
 };
