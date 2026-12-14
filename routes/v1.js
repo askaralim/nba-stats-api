@@ -39,6 +39,7 @@ const seasonDefaults = require('../config/seasonDefaults');
 // Usage: responseCache.get(cacheKey, ttlMs) / responseCache.set(cacheKey, data, ttlMs)
 // Example: const cached = responseCache.get(`game_${gameId}`, 60 * 1000); // 1 min cache
 const responseCache = require('../services/responseCache');
+const editorial = require('../services/swishEditorial');
 const pushNotificationService = require('../services/pushNotificationService');
 const leagueSeasonService = require('../services/leagueSeasonService');
 
@@ -174,10 +175,10 @@ const GAME_SUMMARY_CACHE_TTL_MS = 5 * 60 * 1000;
  * @throws {NotFoundError|ValidationError|ExternalAPIError}
  */
 async function getGameSummaryPayload(gameId) {
-  if (process.env.SWISH_RDS_FINALS === 'true' && !process.env.OPENAI_API_KEY) {
+  if (process.env.SWISH_RDS_FINALS === 'true') {
     try {
-      const recap = await require('../services/swishFinals').summary(gameId);
-      if (recap) return recap;
+      const game = await editorial.collectedGame(gameId);
+      if (game) return { ...await editorial.summary(game), generatedAt: new Date().toISOString() };
     } catch (err) {
       logger.warn({ component: 'route', code: err.code }, 'RDS summary unavailable');
     }
@@ -193,6 +194,11 @@ async function getGameSummaryPayload(gameId) {
 
   const boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
   if (!boxscore) throw new NotFoundError('Game boxscore');
+
+  if (process.env.SWISH_RDS_FINALS === 'true') {
+    const game = editorial.fromBox(transformed, boxscore);
+    return { ...await editorial.summary(game), generatedAt: new Date().toISOString() };
+  }
 
   let teamStatistics = boxscore.teamStatistics;
   if (!teamStatistics && boxscore.teams && boxscore.teams.length >= 2) {
@@ -267,8 +273,8 @@ router.get('/nba/games/:gameId/summary',
       return sendSuccess(res, cachedResponse, null, 200, { version: 'v1' });
     }
 
-    const aiSummary = await getGameSummaryPayload(gameId);
-    responseCache.set(cacheKey, aiSummary, GAME_SUMMARY_CACHE_TTL_MS);
+    const aiSummary = await editorial.once(cacheKey, () => getGameSummaryPayload(gameId));
+    responseCache.set(cacheKey, aiSummary, aiSummary.source === 'ai' ? 7 * 86400000 : GAME_SUMMARY_CACHE_TTL_MS);
     sendSuccess(res, aiSummary, null, 200, { version: 'v1' });
   })
 );
@@ -550,17 +556,17 @@ router.get('/nba/teams/:teamAbbreviation/recent-games',
 );
 
 // Get today's top performers (GIS-based, with optional Swish Insight for finished games)
-const SWISH_INSIGHT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 const TODAY_TOP_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min
 
 router.get('/nba/todayTopPerformers',
   validateDate,
   asyncHandler(async (req, res) => {
     const { date, insight: insightParam } = req.query;
-    const includeAll = req.query.scope === 'all';
-    const skipInsight = includeAll || insightParam === 'false' || insightParam === '0';
+    const wantBriefs = req.query.scope === 'briefs';
+    const includeAll = wantBriefs || req.query.scope === 'all';
+    const skipInsight = req.query.scope === 'all' || insightParam === 'false' || insightParam === '0';
 
-    const cacheKey = `today_top_performers_${date || 'today'}`;
+    const cacheKey = `today_top_performers_${date || 'today'}_${skipInsight}`;
     const cached = !includeAll && responseCache.get(cacheKey, TODAY_TOP_CACHE_TTL_MS);
     if (cached) {
       return sendSuccess(res, cached, null, 200, { version: 'v1' });
@@ -574,34 +580,16 @@ router.get('/nba/todayTopPerformers',
       result = { mode: 'gis', performers: [], hasFinishedGames: false };
     }
 
-    if (result.performers?.length > 0 && result.hasFinishedGames && !skipInsight) {
-      const playerService = require('../services/playerService');
-      const openaiService = require('../services/openaiService');
-
-      for (const performer of result.performers) {
-        const insightCacheKey = `swish_insight_${performer.id}_${performer.competitionId}`;
-        let insight = responseCache.get(insightCacheKey, SWISH_INSIGHT_CACHE_TTL_MS);
-
-        if (!insight) {
-          try {
-            const seasonStats = await playerService.getPlayerCurrentSeasonStats(performer.id);
-            insight = await openaiService.generateSwishInsight({
-              playerName: performer.name,
-              gameStats: performer.stats || {},
-              seasonStats: seasonStats?.stats || seasonStats || {}
-            });
-            responseCache.set(insightCacheKey, insight, SWISH_INSIGHT_CACHE_TTL_MS);
-          } catch (aiErr) {
-            logger.warn({ component: 'route', task: 'swishInsight', playerName: performer.name, errorMessage: aiErr.message }, 'Swish Insight failed');
-          }
-        }
-
-        if (insight) {
-          performer.insight = insight;
-        }
-      }
+    if (!skipInsight && result.performers?.length && result.hasFinishedGames) {
+      const leaders = result.performers.slice(0, 10);
+      const board = await nbaService.getScoreboard(date).catch(() => null);
+      const finals = new Set((board?.events || []).filter(e => nbaService._getEventGameStatus(e) === 3).map(e => String(e.id)));
+      const notes = await editorial.briefs(leaders.filter(p => finals.has(String(p.competitionId))));
+      result = { ...result, performers: leaders.map(p => notes.find(n =>
+        n.id === p.id && n.competitionId === p.competitionId) || p) };
+    } else if (wantBriefs) {
+      result = { ...result, performers: result.performers.slice(0, 10) };
     }
-
     if (!includeAll) responseCache.set(cacheKey, result, TODAY_TOP_CACHE_TTL_MS);
     sendSuccess(res, result, null, 200, { version: 'v1' });
   })
