@@ -279,7 +279,8 @@ class NBAService {
    */
   async getTodayTopPerformersByGIS(date = null, includeAll = false) {
     const dateStr = date || this.formatDateForAPI(new Date());
-    const cacheKey = `today_top_gis_${dateStr}`;
+    const useFinals = includeAll && process.env.SWISH_RDS_FINALS === 'true';
+    const cacheKey = `today_top_gis_${dateStr}${useFinals ? '_rds' : ''}`;
     const select = data => includeAll ? data : {
       ...data,
       performers: data.performers.slice(0, 5).map(player => ({ ...player }))
@@ -305,6 +306,21 @@ class NBAService {
       }
 
       const allPlayers = [];
+      const loaded = new Set();
+      if (useFinals) {
+        const ids = events.filter(event => this._getEventGameStatus(event) === 3).map(event => String(event.id));
+        if (ids.length) {
+          try {
+            const rows = await require('./swishFinals').performers(ids);
+            for (const row of rows) {
+              loaded.add(row.competitionId);
+              allPlayers.push(row);
+            }
+          } catch (err) {
+            logger.warn({ component: 'nbaService', code: err.code }, 'Finals lookup failed, using ESPN');
+          }
+        }
+      }
       let hasFinishedGames = false;
 
       for (const event of events) {
@@ -312,6 +328,7 @@ class NBAService {
         if (!gameStatus) continue;
 
         if (gameStatus === 3) hasFinishedGames = true;
+        if (loaded.has(String(event.id))) continue;
 
         const gameId = event.id;
         let boxscore;

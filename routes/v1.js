@@ -174,6 +174,14 @@ const GAME_SUMMARY_CACHE_TTL_MS = 5 * 60 * 1000;
  * @throws {NotFoundError|ValidationError|ExternalAPIError}
  */
 async function getGameSummaryPayload(gameId) {
+  if (process.env.SWISH_RDS_FINALS === 'true' && !process.env.OPENAI_API_KEY) {
+    try {
+      const recap = await require('../services/swishFinals').summary(gameId);
+      if (recap) return recap;
+    } catch (err) {
+      logger.warn({ component: 'route', code: err.code }, 'RDS summary unavailable');
+    }
+  }
   const { event, summaryData } = await nbaService.getGameDetails(gameId);
   const transformed = gameTransformer.transformGame(event);
   if (!transformed) throw new NotFoundError('Game');
@@ -542,6 +550,7 @@ const SWISH_INSIGHT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 const TODAY_TOP_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min
 
 router.get('/nba/todayTopPerformers',
+  validateDate,
   asyncHandler(async (req, res) => {
     const { date, insight: insightParam } = req.query;
     const includeAll = req.query.scope === 'all';

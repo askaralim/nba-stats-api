@@ -45,6 +45,7 @@ const httpLogger = pinoHttp({
 class WebServer {
   constructor(port = 3000) {
     this.app = express();
+    if (process.env.HOST === '127.0.0.1') this.app.set('trust proxy', 'loopback');
     this.port = port;
     this.httpServer = null;
     this.cronTasks = [];
@@ -120,7 +121,7 @@ class WebServer {
       return task;
     };
 
-    register(cron.schedule('*/5 * * * *', async () => {
+    if (process.env.DISABLE_NEWS_CRON !== 'true') register(cron.schedule('*/5 * * * *', async () => {
       if (this.shuttingDown) return;
       logger.info({ component: 'cron', task: 'newsIngestion' }, 'News ingestion: starting (every 5m)');
       try {
@@ -131,7 +132,7 @@ class WebServer {
       }
     }));
 
-    register(cron.schedule('*/3 * * * *', async () => {
+    if (process.env.DISABLE_NEWS_CRON !== 'true') register(cron.schedule('*/3 * * * *', async () => {
       if (this.shuttingDown) return;
       logger.info({ component: 'cron', task: 'newsTranslation' }, 'News translation: starting (every 3m)');
       try {
@@ -236,7 +237,7 @@ class WebServer {
   }
 
   start() {
-    this.httpServer = this.app.listen(this.port, '0.0.0.0', () => {
+    this.httpServer = this.app.listen(this.port, process.env.HOST || '0.0.0.0', () => {
       logger.info({ component: 'server', port: this.port }, 'Server listening');
     });
     return this.httpServer;
