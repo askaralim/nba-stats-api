@@ -60,6 +60,15 @@ class NBAService {
     return `${year}${month}${day}`;
   }
 
+  scoreboardCacheDuration(events) {
+    if (!events?.length) return this.cacheTimeout;
+    const state = event => event.competitions?.[0]?.status?.type?.state;
+    if (events.every(event => state(event) === 'post')) return 5 * 60000;
+    const cutoff = Date.now() + 5 * 60000;
+    if (events.every(event => state(event) === 'pre' && Date.parse(event.date) > cutoff)) return 60000;
+    return this.cacheTimeout;
+  }
+
   /**
    * Fetch scoreboard for a specific date
    * @param {Date|string} date - Optional date (defaults to today)
@@ -71,7 +80,7 @@ class NBAService {
     const cacheKey = `scoreboard_${espnDate}`;
     const cached = this.cache.get(cacheKey);
     
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+    if (cached && Date.now() - cached.timestamp < this.scoreboardCacheDuration(cached.data.events)) {
       return cached.data;
     }
 

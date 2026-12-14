@@ -319,7 +319,7 @@ class TeamService {
    * @returns {Promise<Object>} Team statistics with players
    */
   async getTeamStatistics(teamAbbreviation) {
-    const cacheKey = `team_stats_${teamAbbreviation}`;
+    const cacheKey = `team_stats_${teamAbbreviation.toLowerCase()}`;
     const cached = this.cache.get(cacheKey);
     
     if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
@@ -805,6 +805,18 @@ class TeamService {
       logger.error({ component: 'teamService', task: 'recentGames', teamAbbreviation, err: error }, 'Error extracting recent games');
       throw error;
     }
+  }
+
+  // A team overview should never wait for all 30 teams. Cold ranks are nullable.
+  getCachedStatRankings() {
+    const cached = this.cache.get('all_teams_stat_rankings');
+    const age = cached ? Date.now() - cached.timestamp : Infinity;
+    if (age >= this.cacheTimeout * 2 && !this.rankingsRefresh) {
+      this.rankingsRefresh = this.getAllTeamsStatRankings()
+        .catch(() => null) // The refresh logs the upstream failure.
+        .finally(() => { this.rankingsRefresh = null; });
+    }
+    return age < 30 * 60 * 1000 ? cached.data : null;
   }
 
   /**

@@ -369,11 +369,11 @@ router.get('/nba/teams/:teamAbbreviation',
   asyncHandler(async (req, res) => {
     const { teamAbbreviation } = req.params;
     
-    const [teamInfo, teamStats, statRankings] = await Promise.all([
+    const [teamInfo, teamStats] = await Promise.all([
       teamService.getTeamInfo(teamAbbreviation),
-      teamService.getTeamStatistics(teamAbbreviation),
-      teamService.getAllTeamsStatRankings().catch(() => null)
+      teamService.getTeamStatistics(teamAbbreviation)
     ]);
+    const statRankings = teamService.getCachedStatRankings();
     
     const teamTotals = {};
     if (teamStats.teamTotals && Array.isArray(teamStats.teamTotals)) {
