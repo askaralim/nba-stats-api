@@ -3,6 +3,7 @@
  * Fetches player data, statistics, and advanced stats from ESPN API endpoints
  */
 
+const snapshots = require('./nbaSnapshots');
 const { getTeamNameZhCn, getTeamCityZhCn } = require('../utils/teamTranslations');
 const { formatPlayerNameForDisplay } = require('../utils/playerName');
 const { fetchWithRetry } = require('../utils/retry');
@@ -149,6 +150,10 @@ class PlayerService {
    * @returns {Promise<Object>} Player bio data
    */
   async getPlayerBio(playerId) {
+    if (snapshots.enabled('players')) {
+      const bio = await snapshots.read('bio', playerId);
+      return bio.unavailable ? null : bio;
+    }
     const cacheKey = `player_bio_${playerId}`;
     const cached = this.cache.get(cacheKey);
     
@@ -187,6 +192,7 @@ class PlayerService {
    * @returns {Promise<Object>} Player statistics data
    */
   async getPlayerStats(playerId) {
+    if (snapshots.enabled('players')) return snapshots.read('stats', playerId);
     const cacheKey = `player_stats_${playerId}`;
     const cached = this.cache.get(cacheKey);
     
@@ -224,6 +230,7 @@ class PlayerService {
    * @returns {Promise<Object>} Player basic info (name, photo, team, etc.)
    */
   async getPlayerInfo(playerId) {
+    if (snapshots.enabled('players')) return snapshots.read('info', playerId);
     const cacheKey = `player_info_${playerId}`;
     const cached = this.cache.get(cacheKey);
     
@@ -262,6 +269,7 @@ class PlayerService {
    * @returns {Promise<Object>} Player advanced statistics data
    */
   async getPlayerAdvancedStats(playerId) {
+    if (snapshots.enabled('players')) return snapshots.read('advanced', playerId);
     const cacheKey = `player_advanced_stats_${playerId}`;
     const cached = this.cache.get(cacheKey);
     
@@ -426,6 +434,7 @@ class PlayerService {
         stats: stats
       };
     } catch (error) {
+      if (snapshots.enabled('players')) throw error;
       logger.error({ component: 'playerService', task: 'currentSeasonStats', playerId, err: error }, 'Error getting current season stats');
       return null;
     }
@@ -471,6 +480,7 @@ class PlayerService {
         totals: totals
       };
     } catch (error) {
+      if (snapshots.enabled('players')) throw error;
       logger.error({ component: 'playerService', task: 'regularSeasonStats', playerId, err: error }, 'Error getting regular season stats');
       return null;
     }
@@ -506,6 +516,7 @@ class PlayerService {
         glossary: advancedStatsData.glossary || []
       };
     } catch (error) {
+      if (snapshots.enabled('players')) throw error;
       logger.error({ component: 'playerService', task: 'advancedStatsClean', playerId, err: error }, 'Error getting advanced stats');
       return null;
     }
@@ -517,6 +528,9 @@ class PlayerService {
    * @returns {Promise<Object|null>} Last 5 games or null
    */
   async getPlayerLast5Games(playerId) {
+    if (snapshots.enabled('players')) {
+      return require('./swishFinals').lastFive(playerId, this.gameLogStatOrder);
+    }
     try {
       const gameLogData = await this.getPlayerGameLog(playerId);
       if (!gameLogData?.seasonTypes) return null;
@@ -585,6 +599,7 @@ class PlayerService {
         events: reorderedEvents
       };
     } catch (error) {
+      if (snapshots.enabled('players')) throw error;
       logger.error({ component: 'playerService', task: 'last5Games', playerId, err: error }, 'Error getting last 5 games');
       return null;
     }
@@ -605,6 +620,7 @@ class PlayerService {
 
       return cleanBio;
     } catch (error) {
+      if (snapshots.enabled('players')) throw error;
       logger.error({ component: 'playerService', task: 'bioClean', playerId, err: error }, 'Error getting bio data');
       return null;
     }

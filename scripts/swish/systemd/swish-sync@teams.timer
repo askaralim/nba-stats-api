@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Swish teams snapshots
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=5min
+AccuracySec=1s
+Unit=swish-sync@teams.service
+
+[Install]
+WantedBy=timers.target

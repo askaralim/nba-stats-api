@@ -43,4 +43,41 @@ async function summary(id) {
   return { summary: `${score}${ot > 0 ? `（${ot} 次加时）` : ''}。${line}`, source: 'stats', generatedAt: game.synced_at };
 }
 
-module.exports = { performers, summary };
+// A player's team can change mid-season. Derive side and opponent from each game.
+async function lastFive(playerId, names) {
+  const { rows } = await db.query(
+    `SELECT s.*, g.home_id, g.away_id, g.home_score, g.away_score, g.start_at,
+            jsonb_array_length(g.periods) - 4 AS overtime, t.name, t.abbreviation, t.logo_url
+       FROM public.player_games s JOIN public.games g USING (game_id)
+       JOIN public.teams t ON t.espn_team_id = CASE WHEN s.team_id = g.home_id THEN g.away_id ELSE g.home_id END
+       WHERE s.player_id = $1 AND g.status='STATUS_FINAL' AND g.phase=2
+         AND g.season_end_year=(SELECT season_year FROM swish_v1.league_seasons WHERE is_current)
+       ORDER BY g.start_at DESC LIMIT 5`, [playerId]);
+  const pct = (m, a) => a ? (100*m/a).toFixed(1) : '0.0';
+  const events = rows.map(r => {
+    const home = r.team_id === r.home_id;
+    const win = home === (r.home_score > r.away_score);
+    const high = Math.max(r.home_score, r.away_score);
+    const low = Math.min(r.home_score, r.away_score);
+    return {
+      eventId: r.game_id, gameDate: r.start_at, atVs: home ? 'vs' : '@',
+      gameResult: win ? 'W' : 'L',
+      score: high + '-' + low + (r.overtime ? ' ' + (r.overtime > 1 ? r.overtime : '') + 'OT' : ''),
+      homeTeamId: r.home_id, awayTeamId: r.away_id, homeTeamScore: r.home_score, awayTeamScore: r.away_score,
+      opponent: { id: home ? r.away_id : r.home_id, abbreviation: r.abbreviation,
+        displayName: r.name, nameZhCN: teamName(r.name), logo: r.logo_url },
+      stats: [r.pts, r.reb, r.ast, r.blk, r.stl, r.pf, r.tov,
+        r.fgm+'-'+r.fga, pct(r.fgm,r.fga), r.tpm+'-'+r.tpa, pct(r.tpm,r.tpa),
+        r.ftm+'-'+r.fta, pct(r.ftm,r.fta)].map(String)
+    };
+  });
+  return {
+    names, labels: ['PTS','REB','AST','BLK','STL','PF','TO','FG','FG%','3PT','3P%','FT','FT%'],
+    displayNames: ['Points','Rebounds','Assists','Blocks','Steals','Fouls','Turnovers',
+      'Field Goals Made-Attempted','Field Goal Percentage','3-Point Field Goals Made-Attempted',
+      '3-Point Field Goal Percentage','Free Throws Made-Attempted','Free Throw Percentage'],
+    events
+  };
+}
+
+module.exports = { performers, summary, lastFive };

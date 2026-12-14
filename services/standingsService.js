@@ -3,6 +3,7 @@
  * Fetches team standings from ESPN API
  */
 
+const snapshots = require('./nbaSnapshots');
 const { getTeamNameZhCn, getTeamCityZhCn } = require('../utils/teamTranslations');
 const seasonDefaults = require('../config/seasonDefaults');
 const { fetchWithRetry } = require('../utils/retry');
@@ -221,7 +222,7 @@ class StandingsService {
     if (!meta) return null;
 
     const age = Date.now() - new Date(meta.fetched_at).getTime();
-    if (age >= STANDINGS_DB_CACHE_TTL_MS) return null;
+    if (!snapshots.enabled('league') && age >= STANDINGS_DB_CACHE_TTL_MS) return null;
 
     const rows = await standingsRepository.listEntries(season, seasonType);
     if (!rows.length) return null;
@@ -264,11 +265,12 @@ class StandingsService {
     const cacheKey = `standings_${season}_${seasonType}`;
     const cached = this.cache.get(cacheKey);
     
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+    if (cached && Date.now() - cached.timestamp < (snapshots.enabled('league') ? 60000 : this.cacheTimeout)) {
       return cached.data;
     }
 
     const fromDb = await this.tryGetStandingsFromDb(season, seasonType);
+    if (!fromDb && snapshots.enabled('league')) throw snapshots.pending();
     if (fromDb) {
       this.cache.set(cacheKey, {
         data: fromDb,

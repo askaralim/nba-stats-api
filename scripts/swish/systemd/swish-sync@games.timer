@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Swish games snapshots
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Unit=swish-sync@games.service
+
+[Install]
+WantedBy=timers.target

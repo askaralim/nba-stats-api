@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Swish league snapshots
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=15min
+AccuracySec=1s
+Unit=swish-league.service
+
+[Install]
+WantedBy=timers.target

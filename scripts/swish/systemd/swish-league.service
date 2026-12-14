@@ -1,0 +1,15 @@
+[Unit]
+Description=Swish standings and season leaders
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=swish
+Group=swish
+WorkingDirectory=/opt/swish-snapshots-1215
+EnvironmentFile=/etc/swish/api.env
+Environment=NODE_ENV=production PGOPTIONS=-csearch_path=swish_v1,public
+ExecStart=/usr/local/bin/node scripts/swish/league.js
+TimeoutStartSec=5min
+NoNewPrivileges=true
+PrivateTmp=true

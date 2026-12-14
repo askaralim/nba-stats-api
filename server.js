@@ -1,3 +1,4 @@
+const snapshots = require('./services/nbaSnapshots');
 const express = require('express');
 const compression = require('compression');
 const cron = require('node-cron');
@@ -102,15 +103,15 @@ class WebServer {
 
     logger.info({ component: 'startup' }, 'Initializing startup pre-fetch');
 
-    nbaService.getTodaysScoreboard().catch((err) => {
+    if (!snapshots.enabled('games')) nbaService.getTodaysScoreboard().catch((err) => {
       logger.error({ component: 'startup', task: 'todaysGames', err }, 'Startup pre-fetch failed');
     });
 
-    standingsService.getStandings({ season: seasonDefaults.STANDINGS_YEAR, seasonType: seasonDefaults.STANDINGS_TYPE }).catch((err) => {
+    if (!snapshots.enabled('league')) standingsService.getStandings({ season: seasonDefaults.STANDINGS_YEAR, seasonType: seasonDefaults.STANDINGS_TYPE }).catch((err) => {
       logger.error({ component: 'startup', task: 'standings', err }, 'Startup pre-fetch failed');
     });
 
-    teamService.prefetchAllTeamInfo().catch((err) => {
+    if (!snapshots.enabled('teams')) teamService.prefetchAllTeamInfo().catch((err) => {
       logger.error({ component: 'startup', task: 'teamInfo', err }, 'Startup pre-fetch failed');
     });
 
@@ -145,7 +146,7 @@ class WebServer {
       }
     }, { noOverlap: true }));
 
-    register(cron.schedule('*/2 * * * *', async () => {
+    if (!snapshots.enabled('games')) register(cron.schedule('*/2 * * * *', async () => {
       if (this.shuttingDown) return;
       logger.info({ component: 'cron', task: 'todaysGames' }, "Today's games refresh: starting (every 2m)");
       try {
@@ -156,7 +157,7 @@ class WebServer {
       }
     }));
 
-    register(cron.schedule('*/30 * * * *', async () => {
+    if (!snapshots.enabled('league')) register(cron.schedule('*/30 * * * *', async () => {
       if (this.shuttingDown) return;
       logger.info({ component: 'cron', task: 'standings' }, 'Standings refresh: starting (every 30m)');
       try {
@@ -167,7 +168,7 @@ class WebServer {
       }
     }));
 
-    register(cron.schedule('*/30 * * * *', async () => {
+    if (!snapshots.enabled('teams')) register(cron.schedule('*/30 * * * *', async () => {
       if (this.shuttingDown) return;
       logger.info({ component: 'cron', task: 'teamInfo' }, 'Team info refresh: starting (every 30m)');
       try {
@@ -189,7 +190,7 @@ class WebServer {
       }
     }, { noOverlap: true }));
 
-    logger.info({ component: 'cron' }, 'Cron jobs initialized: news ingest 5m, translation 3m, games 2m, standings 30m, team info 30m, push 1m');
+    logger.info({ component: 'cron', tasks: this.cronTasks.length }, 'Cron jobs initialized');
   }
 
   setupRoutes() {
@@ -200,6 +201,9 @@ class WebServer {
       if (db.isConfigured) {
         const dbHealth = await db.healthCheck();
         payload.database = dbHealth.ok ? 'connected' : { status: 'error', message: dbHealth.error };
+      }
+      if (payload.database?.status === 'error') {
+        return res.status(503).json({ success: false, data: { status: 'unavailable', database: 'error' } });
       }
       sendSuccess(res, payload);
     });

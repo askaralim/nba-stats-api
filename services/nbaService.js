@@ -3,6 +3,7 @@
  * Fetches game data from ESPN API endpoints
  */
 
+const snapshots = require('./nbaSnapshots');
 const gameTransformer = require('../utils/gameTransformer');
 const { fetchWithRetry } = require('../utils/retry');
 const { getTeamNameZhCn } = require('../utils/teamTranslations');
@@ -75,6 +76,7 @@ class NBAService {
    * @returns {Promise<Object>} Raw ESPN scoreboard data
    */
   async getScoreboard(date = null) {
+    if (snapshots.enabled('games')) return snapshots.read('board', snapshots.dayKey(date));
     const dateStr = date ? (typeof date === 'string' ? date : date.toISOString().split('T')[0]) : new Date().toISOString().split('T')[0];
     const espnDate = this.formatDateForAPI(dateStr);
     const cacheKey = `scoreboard_${espnDate}`;
@@ -144,6 +146,10 @@ class NBAService {
    * @returns {Promise<{ event: Object, summaryData: Object }>} event = summaryData.header, summaryData = full ESPN summary
    */
   async getGameDetails(gameId) {
+    if (snapshots.enabled('games')) {
+      const summaryData = await this.getGameSummary(gameId);
+      return { event: summaryData.header, summaryData };
+    }
     const cacheKey = `game_${gameId}`;
     const cached = this.cache.get(cacheKey);
 
@@ -197,6 +203,7 @@ class NBAService {
    * @returns {Promise<Object>} Raw ESPN summary (header, boxscore, seasonseries, injuries, ...)
    */
   async getGameSummary(gameId) {
+    if (snapshots.enabled('games')) return snapshots.game(gameId);
     const cacheKey = `summary_${gameId}`;
     const cached = this.cache.get(cacheKey);
 
@@ -286,17 +293,17 @@ class NBAService {
    * @param {string} date - Date in YYYYMMDD format
    * @returns {Promise<Object>} { mode, performers, hasFinishedGames }
    */
-  async getTodayTopPerformersByGIS(date = null, includeAll = false) {
-    const dateStr = date || this.formatDateForAPI(new Date());
-    const useFinals = includeAll && process.env.SWISH_RDS_FINALS === 'true';
-    const cacheKey = `today_top_gis_${dateStr}${useFinals ? '_rds' : ''}`;
+  async getTodayTopPerformersByGIS(date = null, includeAll = false, finalsOnly = false) {
+    const dateStr = snapshots.enabled('games') ? snapshots.dayKey(date) : date || this.formatDateForAPI(new Date());
+    const useFinals = (includeAll || snapshots.enabled('games')) && process.env.SWISH_RDS_FINALS === 'true';
+    const cacheKey = `today_top_gis_${dateStr}${useFinals ? '_rds' : ''}${finalsOnly ? '_final' : ''}`;
     const select = data => includeAll ? data : {
       ...data,
       performers: data.performers.slice(0, 5).map(player => ({ ...player }))
     };
     const cached = this.cache.get(cacheKey);
 
-    if (cached && Date.now() - cached.timestamp < (includeAll ? 60000 : 300000)) {
+    if (cached && Date.now() - cached.timestamp < (snapshots.enabled('games') ? 5000 : includeAll ? 60000 : 300000)) {
       return select(cached.data);
     }
 
@@ -326,7 +333,7 @@ class NBAService {
               allPlayers.push(row);
             }
           } catch (err) {
-            logger.warn({ component: 'nbaService', code: err.code }, 'Finals lookup failed, using ESPN');
+            logger.warn({ component: 'nbaService', code: err.code }, 'Finals lookup failed, using game details');
           }
         }
       }
@@ -334,7 +341,7 @@ class NBAService {
 
       for (const event of events) {
         const gameStatus = this._getEventGameStatus(event);
-        if (!gameStatus) continue;
+        if (!gameStatus || (finalsOnly && gameStatus !== 3)) continue;
 
         if (gameStatus === 3) hasFinishedGames = true;
         if (loaded.has(String(event.id))) continue;
@@ -343,9 +350,15 @@ class NBAService {
         let boxscore;
         try {
           const { summaryData } = await this.getGameDetails(gameId);
+          // The board may show the final before the last live boxscore is replaced.
+          if (snapshots.enabled('games') && gameStatus === 3 &&
+              (summaryData?.header?.competitions?.[0]?.status?.type?.state !== 'post' || !summaryData.boxscore)) {
+            throw snapshots.pending();
+          }
           if (!summaryData?.boxscore) continue;
           boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
         } catch (err) {
+          if (snapshots.enabled('games') && (gameStatus === 3 || err.code !== 'SNAPSHOT_PENDING')) throw err;
           logger.warn({ component: 'nbaService', task: 'topPerformers', gameId, errorMessage: err.message }, 'Failed to get game details');
           continue;
         }
@@ -395,6 +408,7 @@ class NBAService {
       this.cache.set(cacheKey, { data: result, timestamp: Date.now() });
       return select(result);
     } catch (error) {
+      if (snapshots.enabled('games')) throw error;
       logger.error({ component: 'nbaService', task: 'topPerformersByGIS', err: error }, 'Error fetching today top performers by GIS');
       return {
         mode: 'gis',

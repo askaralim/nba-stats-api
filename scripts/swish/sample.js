@@ -44,8 +44,9 @@ function transform(event, summary) {
   const game_id = event.id;
   const { header, boxscore } = summary;
   assert.equal(header.id, game_id);
-  assert.equal(header.season.year, 2027);
-  assert.equal(header.season.type, 2);
+  assert(Number.isInteger(event.season?.year) && [2, 3, 5].includes(event.season.type));
+  assert.equal(header.season.year, event.season.year);
+  assert.equal(header.season.type, event.season.type);
   const match = header.competitions[0];
   assert.equal(match.status.type.name, 'STATUS_FINAL');
   const teams = [], players = [], team_games = [], player_games = [];

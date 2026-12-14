@@ -6,7 +6,7 @@ const { save } = require('./import-day');
 
 function dates(from, to) {
   assert(/^\d{4}-\d\d-\d\d$/.test(from) && /^\d{4}-\d\d-\d\d$/.test(to));
-  assert(from >= '2026-10-01' && to <= '2027-06-30' && from <= to);
+  assert(from <= to && Date.parse(to) - Date.parse(from) <= 366 * 86400000);
   const days = [];
   for (let d = Date.parse(from); d <= Date.parse(to); d += 86400000) {
     days.push(new Date(d).toISOString().slice(0, 10));
@@ -16,14 +16,15 @@ function dates(from, to) {
 }
 
 function eligible(e) {
-  return e.season?.year === 2027 && e.season.type === 2 && e.status?.type?.name === 'STATUS_FINAL';
+  return Number.isInteger(e.season?.year) && [2, 3, 5].includes(e.season.type) &&
+    e.status?.type?.name === 'STATUS_FINAL';
 }
 
 async function sync(db, days, refreshDay) {
   const seen = new Set();
   let written = 0, errors = 0;
-  const existing = await db.query(`SELECT game_id FROM games WHERE season_end_year=2027 AND phase=2
-    AND ($1::date IS NULL OR (synced_at AT TIME ZONE 'America/New_York')::date >= $1)`, [refreshDay]);
+  const existing = await db.query(`SELECT game_id FROM games WHERE day_et BETWEEN $2 AND $3
+    AND ($1::date IS NULL OR (synced_at AT TIME ZONE 'America/New_York')::date >= $1)`, [refreshDay, days[0], days.at(-1)]);
   const stored = new Set(existing.rows.map(r => r.game_id));
   for (const day of days) {
     let events;
@@ -62,7 +63,6 @@ async function sync(db, days, refreshDay) {
 async function main() {
   const today = easternDay(Date.now());
   const [from, to = today] = process.argv.slice(2);
-  if (!from && today > '2027-06-30') return;
   // Recheck corrections once per Eastern day. Explicit backfills fill gaps only.
   const days = dates(from || new Date(Date.parse(today) - 3*86400000).toISOString().slice(0,10), to);
   const db = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 6000 });

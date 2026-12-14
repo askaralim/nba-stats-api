@@ -3,6 +3,7 @@
  * Versioned API routes with pagination and performance monitoring
  */
 
+const snapshots = require('../services/nbaSnapshots');
 const express = require('express');
 const router = express.Router();
 const nbaService = require('../services/nbaService');
@@ -566,7 +567,9 @@ router.get('/nba/todayTopPerformers',
     const includeAll = wantBriefs || req.query.scope === 'all';
     const skipInsight = req.query.scope === 'all' || insightParam === 'false' || insightParam === '0';
 
-    const cacheKey = `today_top_performers_${date || 'today'}_${skipInsight}`;
+    const finalsOnly = wantBriefs && snapshots.enabled('games');
+    const day = snapshots.enabled('games') ? snapshots.dayKey(date) : date;
+    const cacheKey = `today_top_performers_${day || 'today'}_${skipInsight}`;
     const cached = !includeAll && responseCache.get(cacheKey, TODAY_TOP_CACHE_TTL_MS);
     if (cached) {
       return sendSuccess(res, cached, null, 200, { version: 'v1' });
@@ -574,16 +577,21 @@ router.get('/nba/todayTopPerformers',
 
     let result;
     try {
-      result = await nbaService.getTodayTopPerformersByGIS(date, includeAll);
+      result = await nbaService.getTodayTopPerformersByGIS(day, includeAll, finalsOnly);
     } catch (error) {
+      if (snapshots.enabled('games')) throw error;
       logger.error({ component: 'route', task: 'topPerformers', errorMessage: error.message }, 'Error fetching today top performers');
       result = { mode: 'gis', performers: [], hasFinishedGames: false };
     }
 
-    if (!skipInsight && result.performers?.length && result.hasFinishedGames) {
+    if (finalsOnly) {
       const leaders = result.performers.slice(0, 10);
-      const board = await nbaService.getScoreboard(date).catch(() => null);
+      const annotate = !skipInsight && result.hasFinishedGames && leaders.length;
+      result = { ...result, performers: annotate ? await editorial.briefs(leaders) : leaders };
+    } else if (!skipInsight && result.performers?.length && result.hasFinishedGames) {
+      const board = await nbaService.getScoreboard(day).catch(() => null);
       const finals = new Set((board?.events || []).filter(e => nbaService._getEventGameStatus(e) === 3).map(e => String(e.id)));
+      const leaders = result.performers.slice(0, 10);
       const notes = await editorial.briefs(leaders.filter(p => finals.has(String(p.competitionId))));
       result = { ...result, performers: leaders.map(p => notes.find(n =>
         n.id === p.id && n.competitionId === p.competitionId) || p) };

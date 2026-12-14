@@ -1,0 +1,15 @@
+[Unit]
+Description=Swish RDS snapshot collector (%i)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=swish
+Group=swish
+WorkingDirectory=/opt/swish-snapshots-1215
+EnvironmentFile=/etc/swish/collector.env
+Environment=NODE_ENV=production
+ExecStart=/usr/local/bin/node scripts/swish/sync.js %i
+TimeoutStartSec=45min
+NoNewPrivileges=true
+PrivateTmp=true

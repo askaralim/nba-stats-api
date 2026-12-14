@@ -3,6 +3,7 @@
  * Fetches team data and statistics from ESPN API endpoints
  */
 
+const snapshots = require('./nbaSnapshots');
 const dateFormatter = require('../utils/dateFormatter');
 const { getTeamNameZhCn, getTeamCityZhCn } = require('../utils/teamTranslations');
 const { formatPlayerNameForDisplay } = require('../utils/playerName');
@@ -73,7 +74,7 @@ class TeamService {
     const now = Date.now();
     for (const row of rows) {
       const age = now - new Date(row.fetched_at).getTime();
-      if (age >= TEAM_DB_CACHE_TTL_MS) return null;
+      if (!snapshots.enabled('teams') && age >= TEAM_DB_CACHE_TTL_MS) return null;
     }
 
     const mapped = rows.map((row) => this.mapDbRowToListTeam(row));
@@ -139,6 +140,7 @@ class TeamService {
     }
 
     try {
+      if (snapshots.enabled('teams')) throw snapshots.pending();
       const url = `${this.baseUrl}?region=us&lang=en`;
       const data = await this.fetchEspnJson(url);
       const teams = data.sports?.[0]?.leagues?.[0]?.teams ?? [];
@@ -203,7 +205,7 @@ class TeamService {
     const row = await teamRepository.getByEspnTeamId(idStr);
     if (row) {
       const age = Date.now() - new Date(row.fetched_at).getTime();
-      if (age < TEAM_DB_CACHE_TTL_MS) {
+      if (snapshots.enabled('teams') || age < TEAM_DB_CACHE_TTL_MS) {
         return this.mapDbRowToListTeam(row);
       }
     }
@@ -233,6 +235,7 @@ class TeamService {
    * @returns {Promise<Object>} { team, roster: [{ id, name, position, jersey, headshot }] }
    */
   async getTeamRoster(teamAbbreviation) {
+    if (snapshots.enabled('teams')) return snapshots.read('roster', snapshots.teamId(teamAbbreviation));
     const cacheKey = `team_roster_${teamAbbreviation}`;
     const cached = this.cache.get(cacheKey);
 
@@ -278,6 +281,7 @@ class TeamService {
    * @returns {Promise<Object>} Team information
    */
   async getTeamInfo(teamAbbreviation) {
+    if (snapshots.enabled('teams')) return snapshots.read('team', snapshots.teamId(teamAbbreviation));
     const cacheKey = `team_info_${teamAbbreviation}`;
     const cached = this.cache.get(cacheKey);
     
@@ -319,6 +323,7 @@ class TeamService {
    * @returns {Promise<Object>} Team statistics with players
    */
   async getTeamStatistics(teamAbbreviation) {
+    if (snapshots.enabled('teams')) return snapshots.read('statistics', snapshots.teamId(teamAbbreviation));
     const cacheKey = `team_stats_${teamAbbreviation.toLowerCase()}`;
     const cached = this.cache.get(cacheKey);
     
@@ -349,6 +354,7 @@ class TeamService {
    * @returns {Promise<Object>} Raw ESPN schedule data
    */
   async getTeamScheduleRaw(teamAbbreviation, seasonType = 2) {
+    if (snapshots.enabled('teams')) return snapshots.read('schedule', snapshots.teamId(teamAbbreviation) + ':' + seasonType);
     const cacheKey = `team_schedule_raw_${teamAbbreviation}_${seasonType}`;
     const cached = this.cache.get(cacheKey);
     
@@ -873,11 +879,14 @@ class TeamService {
         );
         
         // Small delay between batches
-        if (i + batchSize < this.allTeamAbbreviations.length) {
+        if (!snapshots.enabled('teams') && i + batchSize < this.allTeamAbbreviations.length) {
           await new Promise(resolve => setTimeout(resolve, 200));
         }
       }
 
+      if (allTeamStats.size !== this.allTeamAbbreviations.length) {
+        throw new Error('Incomplete team statistics');
+      }
       // Calculate rankings for each stat
       const rankings = {};
       
@@ -948,7 +957,7 @@ class TeamService {
   getTeamStatRank(teamAbbreviation, statName, rankings) {
     if (!rankings || !rankings[statName]) return null;
     
-    const ranking = rankings[statName].find(r => r.teamAbbr === teamAbbreviation.toLowerCase());
+    const ranking = rankings[statName].find(r => r.teamAbbr === snapshots.teamId(teamAbbreviation));
     return ranking ? ranking.rank : null;
   }
 

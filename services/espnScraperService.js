@@ -3,6 +3,7 @@
  * League player “boards” use the site **leaders** API; postseason probe also uses leaders.
  */
 
+const snapshots = require('./nbaSnapshots');
 const { getTeamNameZhCn, getTeamCityZhCn } = require('../utils/teamTranslations');
 const { formatPlayerNameForDisplay } = require('../utils/playerName');
 const seasonDefaults = require('../config/seasonDefaults');
@@ -126,6 +127,7 @@ class ESPNScraperService {
     if (row) {
       return leagueSeasonService.seasonMetaFromRow(row, requestedSeasonTypeForMeta);
     }
+    if (snapshots.enabled('league')) throw snapshots.pending();
     const postseasonAvailable = await this._getPostseasonAvailableEspnOnly();
     return seasonTypeCache.buildSeasonMeta(requestedSeasonTypeForMeta, postseasonAvailable);
   }
@@ -380,11 +382,13 @@ class ESPNScraperService {
   async tryGetPlayerStatsFromDb(year, seasonType, leadersLimit) {
     if (!db.isConfigured) return null;
 
+    // The app uses the same top nine rows at every limit. A larger snapshot can serve it.
+    if (snapshots.enabled('league')) leadersLimit = 100;
     const metaRow = await playerLeadersRepository.getMeta(year, seasonType, leadersLimit);
     if (!metaRow) return null;
 
     const age = Date.now() - new Date(metaRow.fetched_at).getTime();
-    if (age >= PLAYER_LEADERS_DB_CACHE_TTL_MS) return null;
+    if (!snapshots.enabled('league') && age >= PLAYER_LEADERS_DB_CACHE_TTL_MS) return null;
 
     const rows = await playerLeadersRepository.listEntries(year, seasonType, leadersLimit);
     if (!rows.length) return null;
@@ -485,7 +489,7 @@ class ESPNScraperService {
 
     const cacheKey = `espn_stats_leaders_${year}_${requestedSeasonType}_${position || 'all'}_${page}_${leadersLimit}_${sort}`;
     const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+    if (cached && Date.now() - cached.timestamp < (snapshots.enabled('league') ? 60000 : this.cacheTimeout)) {
       const payload = cached.data;
       const id = payload?.metadata?.seasonTypeId;
       const typeForMeta = Number.isFinite(id) ? id : requestedSeasonType;
@@ -494,6 +498,7 @@ class ESPNScraperService {
     }
 
     const fromDb = await this.tryGetPlayerStatsFromDb(year, requestedSeasonType, leadersLimit);
+    if (!fromDb && snapshots.enabled('league')) throw snapshots.pending();
     if (fromDb) {
       const id = fromDb.metadata?.seasonTypeId;
       const typeForMeta = Number.isFinite(Number(id)) ? Number(id) : requestedSeasonType;
@@ -630,7 +635,7 @@ class ESPNScraperService {
 
     const L20 = this.clampStatsPlayersLeadersLimit(20);
     const Lreq = this.clampStatsPlayersLeadersLimit(routeLimit);
-    const candidates = [...new Set([L20, Lreq, 50])];
+    const candidates = snapshots.enabled('league') ? [100] : [...new Set([L20, Lreq, 50, 100])];
 
     for (const L of candidates) {
       const snap = await this.tryGetPlayerStatsFromDb(year, seasonTypeForDb, L);
@@ -656,7 +661,7 @@ class ESPNScraperService {
     const cacheKey = `espn_leaders_${seasontype || 'auto'}_${limit}`;
     const cached = this.cache.get(cacheKey);
 
-    if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+    if (cached && Date.now() - cached.timestamp < (snapshots.enabled('league') ? 60000 : this.cacheTimeout)) {
       const payload = cached.data;
       const rt = payload?.seasonMeta?.requestedSeasonType;
       const typeForMeta = Number.isFinite(rt) ? rt : seasontype ?? 2;
@@ -665,6 +670,7 @@ class ESPNScraperService {
     }
 
     const fromDb = await this.tryGetLeadersFromPlayerLeadersDb(seasontype, limit);
+    if (!fromDb && snapshots.enabled('league')) throw snapshots.pending();
     if (fromDb) {
       const id = fromDb.metadata?.seasonTypeId;
       const typeForMeta = Number.isFinite(Number(id)) ? Number(id) : seasontype ?? 2;
