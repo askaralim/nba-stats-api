@@ -178,7 +178,7 @@ async function getGameSummaryPayload(gameId) {
   if (process.env.SWISH_RDS_FINALS === 'true') {
     try {
       const game = await editorial.collectedGame(gameId);
-      if (game) return { ...await editorial.summary(game), generatedAt: new Date().toISOString() };
+      if (game) return editorial.savedSummary(gameId, game);
     } catch (err) {
       logger.warn({ component: 'route', code: err.code }, 'RDS summary unavailable');
     }
@@ -197,7 +197,7 @@ async function getGameSummaryPayload(gameId) {
 
   if (process.env.SWISH_RDS_FINALS === 'true') {
     const game = editorial.fromBox(transformed, boxscore);
-    return { ...await editorial.summary(game), generatedAt: new Date().toISOString() };
+    return editorial.savedSummary(gameId, game);
   }
 
   let teamStatistics = boxscore.teamStatistics;

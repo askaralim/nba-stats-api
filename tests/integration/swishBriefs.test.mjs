@@ -25,3 +25,23 @@ it('annotates finished leaders only, leaving the full ranking untouched', async 
     vi.restoreAllMocks();
   }
 });
+
+it('does not generate a recap for a scheduled or live game', async () => {
+  const app = new WebServer(0).getApp();
+  const transform = require('../../utils/gameTransformer');
+  vi.stubEnv('SWISH_RDS_FINALS','true');
+  vi.spyOn(editor,'collectedGame').mockResolvedValue(null);
+  vi.spyOn(nba,'getGameDetails').mockResolvedValue({event:{},summaryData:{boxscore:{}}});
+  const generate = vi.spyOn(editor,'savedSummary');
+  const status = vi.spyOn(transform,'transformGame');
+  try {
+    for (const gameStatus of [1,2]) {
+      status.mockReturnValue({gameStatus});
+      await request(app).get('/api/v1/nba/games/401910099/summary').expect(400);
+    }
+    expect(generate).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+});

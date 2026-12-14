@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { loadOrGenerate } = require('./editorialStore');
 const ai = require('./openaiService');
 const cache = require('./responseCache');
 const logger = require('../utils/logger');
@@ -16,7 +17,10 @@ async function write(prompt, limit) {
     signal: AbortSignal.timeout(20000)
   });
   if (!res.ok) throw Object.assign(new Error('Gateway error'), { status: res.status });
-  const choice = (await res.json()).choices?.[0];
+  const { choices, usage } = await res.json();
+  if (usage) logger.info({ component: 'editorial', model, task: limit === 800 ? 'briefs' : 'recap',
+    input: usage.prompt_tokens, output: usage.completion_tokens, total: usage.total_tokens }, 'Model usage');
+  const choice = choices?.[0];
   if (choice?.finish_reason !== 'stop' || !choice.message?.content) throw new Error('Incomplete response');
   return choice.message.content.trim();
 }
@@ -53,7 +57,7 @@ function playerFacts(p) {
   return facts;
 }
 
-async function briefs(players) {
+async function generateBriefs(players) {
   if (!ai.apiKey || !players.length) return players;
   const rows = players.map(p => ({ p, key: 'brief:' + model + ':' + p.competitionId + ':' + p.id + ':' + JSON.stringify(p.stats) }));
   const missing = rows.filter(r => cache.get(r.key) === null);
@@ -84,6 +88,17 @@ async function briefs(players) {
   return rows.map(({p,key}) => ({ ...p, insight: cache.get(key) || undefined }));
 }
 
+async function briefs(players) {
+  if (!players.length || process.env.SWISH_RDS_FINALS !== 'true') return generateBriefs(players);
+  const key = p => `brief:${p.competitionId}:${p.id}`;
+  const byKey = new Map(players.map(p => [key(p), p]));
+  const stored = await loadOrGenerate([...byKey.keys()], model, async missing => {
+    const notes = await generateBriefs(missing.map(k => byKey.get(k)));
+    return notes.filter(n => n.insight).map(n => ({ key: key(n), body: n.insight }));
+  });
+  return players.map(p => ({ ...p, insight: stored.get(key(p))?.body }));
+}
+
 async function collectedGame(id) {
   const { rows } = await db.query(
     `SELECT t.name, g.periods, g.event_quality, g.highlights, s.pts, s.tpm, s.oreb,
@@ -93,7 +108,7 @@ async function collectedGame(id) {
        JOIN LATERAL (SELECT * FROM public.player_games x WHERE x.game_id=g.game_id
          AND x.team_id=s.team_id ORDER BY x.pts DESC, x.gis DESC LIMIT 1) l ON true
        JOIN public.players p ON p.player_id=l.player_id
-      WHERE g.game_id=$1 ORDER BY (s.team_id=g.away_id) DESC`, [id]);
+      WHERE g.game_id=$1 AND g.status='STATUS_FINAL' ORDER BY (s.team_id=g.away_id) DESC`, [id]);
   if (rows.length !== 2) return null;
   const { periods, event_quality, highlights } = rows[0];
   const deficit = ['verified','reconstructed'].includes(event_quality) && highlights.find(h => h.kind === 'deficit');
@@ -186,4 +201,18 @@ async function summary(game) {
   return { summary: fallback, source: 'stats' };
 }
 
-module.exports = { collectedGame, fromBox, story, summary, briefs, once };
+async function savedSummary(id, game) {
+  const key = 'game:' + id;
+  let fallback;
+  const stored = await loadOrGenerate([key], model, async () => {
+    const result = await summary(game);
+    if (result.source === 'ai') return [{ key, body: result.summary }];
+    fallback = result;
+    return [];
+  });
+  const row = stored.get(key);
+  if (row) return { summary: row.body, source: 'ai', generatedAt: row.saved_at.toISOString() };
+  return { summary: fallback?.summary || story(game).fallback, source: 'stats', generatedAt: new Date().toISOString() };
+}
+
+module.exports = { savedSummary, collectedGame, fromBox, story, summary, briefs, once };
