@@ -19,11 +19,12 @@ class RateLimiter {
     this.cleanupInterval = setInterval(() => {
       const now = Date.now();
       for (const [ip, data] of this.requests.entries()) {
-        if (now > data.resetTime) {
+        if (now >= data.resetTime) {
           this.requests.delete(ip);
         }
       }
     }, 60000); // Clean up every minute
+    this.cleanupInterval.unref();
   }
 
   /**
@@ -37,7 +38,7 @@ class RateLimiter {
     const now = Date.now();
     const record = this.requests.get(ip);
 
-    if (!record || now > record.resetTime) {
+    if (!record || now >= record.resetTime) {
       // New window or expired window
       this.requests.set(ip, {
         count: 1,
@@ -68,9 +69,6 @@ class RateLimiter {
   }
 }
 
-const rateLimiter = new RateLimiter();
-rateLimiter.startCleanup();
-
 /**
  * Get client IP address from request
  */
@@ -85,7 +83,7 @@ const getClientIP = (req) => {
 /**
  * Create rate limit middleware
  * @param {Object} options - Rate limit options
- * @param {number} options.maxRequests - Maximum requests per window (default: 100)
+ * @param {number} options.maxRequests - Maximum requests per window (default: 180)
  * @param {number} options.windowMs - Time window in milliseconds (default: 15 minutes)
  * @param {string} options.message - Custom error message
  * @returns {Function} Express middleware
@@ -97,6 +95,10 @@ const createRateLimiter = (options = {}) => {
     message = 'Too many requests, please try again later'
   } = options;
 
+  // Global and route-specific limits must keep independent per-IP windows.
+  const rateLimiter = new RateLimiter();
+  rateLimiter.startCleanup();
+
   return (req, res, next) => {
     const ip = getClientIP(req);
     const result = rateLimiter.checkLimit(ip, maxRequests, windowMs);
@@ -107,12 +109,14 @@ const createRateLimiter = (options = {}) => {
     res.setHeader('X-RateLimit-Reset', new Date(result.resetTime).toISOString());
 
     if (!result.allowed) {
+      const retryAfter = Math.max(1, Math.ceil((result.resetTime - Date.now()) / 1000));
+      res.setHeader('Retry-After', retryAfter);
       return res.status(429).json({
         success: false,
         error: {
           code: 'RATE_LIMIT_EXCEEDED',
           message,
-          retryAfter: Math.ceil((result.resetTime - Date.now()) / 1000) // seconds
+          retryAfter
         },
         timestamp: new Date().toISOString()
       });
@@ -123,7 +127,7 @@ const createRateLimiter = (options = {}) => {
 };
 
 /**
- * Standard rate limiter (100 requests per 15 minutes)
+ * Standard rate limiter (180 requests per 15 minutes)
  */
 const standardRateLimiter = createRateLimiter({
   maxRequests: 180,
