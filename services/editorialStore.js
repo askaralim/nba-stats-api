@@ -24,7 +24,7 @@ async function loadOrGenerate(keys, model, generate) {
       for (const row of fresh.rows) saved.set(row.content_key, row);
       const missing = owned.filter(k => !saved.has(k));
       if (missing.length) {
-        const entries = await generate(missing);
+        const entries = await generate(missing, client);
         if (entries.length) {
           const inserted = await client.query(
             `INSERT INTO swish_v1.ai_editorial (content_key, body, model)

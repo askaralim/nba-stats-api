@@ -9,8 +9,9 @@ const originalKey = ai.apiKey;
 const saved_at = new Date('2026-12-14T04:00:00Z');
 const game = { teams:[{name:'勇士',score:116},{name:'骑士',score:106}], periods:[] };
 
-function mockDb(records = [], busy = []) {
+function mockDb(records = [], busy = [], context = []) {
   const client = {release:vi.fn(),query:vi.fn(async (sql,args) => {
+    if (sql.includes('recent.previous')) return { rows: context };
     if (sql.startsWith('SELECT content_key')) return { rows: records.filter(r=>args[0].includes(r.content_key)) };
     if (sql.startsWith('SELECT k')) return { rows: args[0].filter(k=>!busy.includes(k)).map(k=>({ k })) };
     if (sql.startsWith('INSERT')) {
@@ -34,7 +35,7 @@ it('commits only new unlocked entries before returning and reads them without an
   const client = mockDb([{content_key:'game:1',body:'saved',saved_at}],['game:2']);
   const generate = vi.fn().mockResolvedValue([{key:'game:3',body:'new'}]);
   const result = await store.loadOrGenerate(['game:1','game:2','game:3'],'model',generate);
-  expect(generate).toHaveBeenCalledWith(['game:3']);
+  expect(generate).toHaveBeenCalledWith(['game:3'], client);
   expect(client.query).toHaveBeenLastCalledWith('COMMIT');
   expect(client.release).toHaveBeenCalledOnce();
   expect(result.get('game:3').body).toBe('new');
@@ -62,4 +63,31 @@ it('skips paid generation when the read fails and never writes a statistical fal
   ai.apiKey = '';
   expect((await editor.savedSummary('4',game)).source).toBe('stats');
   expect(client.query.mock.calls.some(([sql])=>sql.startsWith('INSERT'))).toBe(false);
+});
+
+it('only enriches unsaved rows and never persists an unsupported contextual comparison', async ()=>{
+  vi.stubEnv('SWISH_RDS_FINALS','true');
+  ai.apiKey = 'mock';
+  const context = ['2','3'].map(player_id => ({player_id,game_id:'9',pts:36,reb:6,ast:9,
+    fgm:12,tpm:7,threes:13,baskets:40,previous:[20,22,17,19,23]}));
+  const records = [{content_key:'brief:9:1',body:'已存',saved_at}];
+  const client = mockDb(records,[],context);
+  const fetch = vi.fn().mockResolvedValue({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{
+    content:'["此前5次出场场均20.2分，这场光是三分就拿了21分。","此前5次出场场均36分，本场只拿到9分。"]'
+  }}]})});
+  vi.stubGlobal('fetch',fetch);
+  const rows = [1,2,3].map(id => ({competitionId:9,id,stats:{points:36,rebounds:6,assists:9,
+    threePointers:'7-10',fieldGoals:'12-19',freeThrows:'5-6',steals:1,blocks:2,turnovers:1}}));
+  const result = await editor.briefs(rows);
+  expect(result[0].insight).toBe('已存');
+  expect(result[1].insight).toContain('此前5次出场场均20.2分');
+  expect(result[2].insight).toContain('全队命中13记三分，他投进7记，队友合计6记');
+  expect(records.map(r=>r.content_key)).toEqual(['brief:9:1','brief:9:2']);
+  const [sql,args] = client.query.mock.calls.find(([query])=>query.includes('recent.previous'));
+  expect(sql).toContain('prev.start_at < g.start_at');
+  expect(args).toEqual([[9,9],[2,3]]);
+  const prompt = JSON.parse(fetch.mock.calls[0][1].body).messages[0].content;
+  expect(prompt).toContain('全队40个运动战进球，他投进12球、助攻9球，直接参与21球');
+  await editor.briefs(rows.slice(0,2));
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
