@@ -39,7 +39,9 @@ it('does not replay old finals on startup, and stops polling after opt-out', asy
   const board = vi.spyOn(nba, 'getScoreboard').mockResolvedValue({});
   const game = { gameId: '99', gameStatus: 3, period: 4 };
   vi.spyOn(transform, 'transformScoreboard').mockReturnValue({ games: [game] });
-  const details = vi.spyOn(nba, 'getGameDetails').mockResolvedValue({ summaryData: { boxscore: {} } });
+  const details = vi.spyOn(nba, 'getGameDetails')
+    .mockResolvedValueOnce({ summaryData: { boxscore: {}, header: { competitions: [{ status: { type: { state: 'in' } } }] } } })
+    .mockResolvedValue({ summaryData: { boxscore: {}, header: { competitions: [{ status: { type: { state: 'post' } } }] } } });
   vi.spyOn(transform, 'transformBoxscore').mockReturnValue({ teams: [{ starters: [{ name: 'Example', gis: 55 }] }] });
   const post = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal('fetch', post);
@@ -52,9 +54,11 @@ it('does not replay old finals on startup, and stops polling after opt-out', asy
   await push.runScheduledChecks();
   game.gameStatus = 3;
   await push.runScheduledChecks();
+  expect(post).not.toHaveBeenCalled();
+  await push.runScheduledChecks();
   await push.runScheduledChecks();
   expect(post).toHaveBeenCalledTimes(1);
   await push.unregisterToken(token);
   await push.runScheduledChecks();
-  expect(board).toHaveBeenCalledTimes(4);
+  expect(board).toHaveBeenCalledTimes(5);
 });

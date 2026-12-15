@@ -160,8 +160,9 @@ async function broadcastToAll(title, body, data) {
 async function getTopGisPlayerForGame(gameId) {
   try {
     const { summaryData } = await nbaService.getGameDetails(gameId);
-    if (!summaryData?.boxscore) return null;
-    const boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
+    // The final scoreboard can arrive before the final boxscore.
+    if (!summaryData?.boxscore || summaryData.header?.competitions?.[0]?.status?.type?.state !== 'post') return null;
+    const boxscore = gameTransformer.transformBoxscore(summaryData.boxscore, true);
     if (!boxscore?.teams) return null;
 
     let best = null;

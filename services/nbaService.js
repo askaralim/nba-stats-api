@@ -356,7 +356,7 @@ class NBAService {
             throw snapshots.pending();
           }
           if (!summaryData?.boxscore) continue;
-          boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
+          boxscore = gameTransformer.transformBoxscore(summaryData.boxscore, gameStatus === 3);
         } catch (err) {
           if (snapshots.enabled('games') && (gameStatus === 3 || err.code !== 'SNAPSHOT_PENDING')) throw err;
           logger.warn({ component: 'nbaService', task: 'topPerformers', gameId, errorMessage: err.message }, 'Failed to get game details');

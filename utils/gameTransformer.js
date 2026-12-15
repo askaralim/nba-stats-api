@@ -177,11 +177,7 @@ class GameTransformer {
           const value = player.stats?.[category];
           return value !== null && value !== undefined && value !== '-' && !isNaN(parseFloat(value));
         })
-        .sort((a, b) => {
-          const aVal = parseFloat(a.stats[category]) || (category === 'plusMinus' ? -Infinity : 0);
-          const bVal = parseFloat(b.stats[category]) || (category === 'plusMinus' ? -Infinity : 0);
-          return bVal - aVal;
-        })
+        .sort((a, b) => parseFloat(b.stats[category]) - parseFloat(a.stats[category]))
         .slice(0, limit)
         .map(player => ({
           ...player,
@@ -781,7 +777,7 @@ class GameTransformer {
     };
   }
 
-  transformBoxscore(boxscoreData) {
+  transformBoxscore(boxscoreData, isFinal = false) {
     if (!boxscoreData?.teams) {
       logger.debug({ component: 'gameTransformer', task: 'transformBoxscore' }, 'Missing boxscoreData.teams');
       return null;
@@ -902,7 +898,7 @@ class GameTransformer {
             offensiveRebounds: statsMap.offensiveRebounds || 0,
             defensiveRebounds: statsMap.defensiveRebounds || 0,
             fouls: statsMap.fouls || 0,
-            plusMinus: statsMap.plusMinus || 0
+            plusMinus: statsMap.plusMinus ?? '-'
           }
         });
       });
@@ -911,7 +907,7 @@ class GameTransformer {
     // Calculate Game MVP (Who carried?) - compute winning team first for GIS
     const teamScores = {};
     teams.forEach(team => {
-      const boxscoreTeam = boxscoreData.teams?.find(t => String(t.team?.id) === String(team.teamId));
+      const boxscoreTeam = boxscoreData.teams?.find(t => String(t.team?.id) === String(team.id));
       let teamScore = null;
       if (boxscoreTeam?.score !== undefined && boxscoreTeam?.score !== null) {
         teamScore = parseInt(boxscoreTeam.score, 10);
@@ -926,7 +922,7 @@ class GameTransformer {
 
     let winningTeamId = null;
     const teamIds = Object.keys(teamScores);
-    if (teamIds.length === 2) {
+    if (isFinal && teamIds.length === 2) {
       const score1 = teamScores[teamIds[0]];
       const score2 = teamScores[teamIds[1]];
       if (score1 > score2) winningTeamId = teamIds[0];

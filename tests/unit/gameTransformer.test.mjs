@@ -278,6 +278,33 @@ describe('gameTransformer.getGamePriority', () => {
   });
 });
 
+describe('gameTransformer boxscore scoring', () => {
+  it('ranks zero plus/minus above negative values and excludes missing stats', () => {
+    const players = ['-4', '0', '-', null].map(plusMinus => ({ stats: { plusMinus } }));
+    const leaders = gameTransformer.getTopPerformers(players).plusMinus;
+    expect(leaders.map(p => p.stats.plusMinus)).toEqual(['0', '-4']);
+  });
+
+  it('awards the two GIS points only after the game is final', () => {
+    const teams = [{ team: { id: '1' } }, { team: { id: '2' } }];
+    const players = teams.map(({ team }, i) => ({
+      team,
+      statistics: [{
+        keys: ['points'],
+        athletes: [{ athlete: { id: team.id }, starter: true, stats: [String(20 - i)] }],
+      }],
+    }));
+    const live = gameTransformer.transformBoxscore({ teams, players }, false);
+    const final = gameTransformer.transformBoxscore({ teams, players }, true);
+    expect(live.teams.map(t => t.starters[0].gis)).toEqual([20, 19]);
+    expect(live.gameMVP.gis).toBe(20);
+    expect(live.gameStory).toBeNull();
+    expect(live.teams[0].topPerformers.plusMinus).toEqual([]);
+    expect(final.teams.map(t => t.starters[0].gis)).toEqual([22, 19]);
+    expect(final.gameMVP.gis).toBe(22);
+  });
+});
+
 describe('gameTransformer.calculateGIS', () => {
   const player = (overrides = {}) => ({
     stats: {

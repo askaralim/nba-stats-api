@@ -143,7 +143,7 @@ router.get('/nba/games/:gameId',
     }
     
     if (summaryData?.boxscore) {
-      transformed.boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
+      transformed.boxscore = gameTransformer.transformBoxscore(summaryData.boxscore, transformed.gameStatus === 3);
     }
     
     if (summaryData) {
@@ -193,7 +193,7 @@ async function getGameSummaryPayload(gameId) {
 
   if (!summaryData?.boxscore) throw new NotFoundError('Game boxscore');
 
-  const boxscore = gameTransformer.transformBoxscore(summaryData.boxscore);
+  const boxscore = gameTransformer.transformBoxscore(summaryData.boxscore, true);
   if (!boxscore) throw new NotFoundError('Game boxscore');
 
   if (process.env.SWISH_RDS_FINALS === 'true') {

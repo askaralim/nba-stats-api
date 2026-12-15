@@ -41,9 +41,10 @@ it('returns a confirmed empty slate, but signals a missing slate with 503', asyn
 });
 
 it('reads live scores and Washington roster from snapshots', async () => {
+  const transform = vi.spyOn(require('../../utils/gameTransformer'),'transformBoxscore').mockReturnValue({teams:[]});
   const query = vi.spyOn(db,'query').mockImplementation(async (_, [kind,id]) => {
     if (kind==='roster' && id==='was') return { rows: [{payload:{roster:[{id:'2'}]}}] };
-    if (kind==='game' && id==='123456789') return { rows: [{payload:{header:{
+    if (kind==='game' && id==='123456789') return { rows: [{payload:{boxscore:{},header:{
       id,competitions:[{status:{type:{name:'STATUS_IN_PROGRESS'},period:3},
         competitors:['home','away'].map((homeAway,i)=>({homeAway,score:String(66+i),
           team:{id:String(i),abbreviation:i?'SA':'WSH',displayName:i?'San Antonio Spurs':'Washington Wizards'}}))}]
@@ -51,6 +52,7 @@ it('reads live scores and Washington roster from snapshots', async () => {
     return {rows:[]};
   });
   const game = await request(app).get('/api/v1/nba/games/123456789').expect(200);
+  expect(transform).toHaveBeenCalledWith({},false);
   expect(game.body.data).toMatchObject({gameStatus:2,homeTeam:{score:66},awayTeam:{score:67}});
   await request(app).get('/api/v1/nba/teams/WSH/roster').expect(200);
   expect(query).toHaveBeenCalledWith(expect.any(String),['roster','was']);
@@ -86,13 +88,14 @@ it('keeps all ten finished leaders for briefs while another game is live', async
   vi.spyOn(nba,'getScoreboard').mockResolvedValue({events:games});
   vi.spyOn(finals,'performers').mockResolvedValue(rows);
   const details = vi.spyOn(nba,'getGameDetails').mockResolvedValue({summaryData:{boxscore:{}}});
-  vi.spyOn(require('../../utils/gameTransformer'),'transformBoxscore').mockReturnValue({
+  const transform = vi.spyOn(require('../../utils/gameTransformer'),'transformBoxscore').mockReturnValue({
     teams:[{name:'Spurs',starters:[{athleteId:'12',gis:99,name:'Player'}]}]
   });
   const annotate = vi.spyOn(editorial,'briefs').mockImplementation(async items => items);
   const path = '/api/v1/nba/todayTopPerformers?date=20261213&scope=';
   const full = await request(app).get(path+'all').expect(200);
   expect(full.body.data.performers[0].id).toBe('12');
+  expect(transform).toHaveBeenCalledWith({},false);
   const notes = await request(app).get(path+'briefs').expect(200);
   expect(notes.body.data.performers).toEqual(rows.slice(0,10));
   expect(annotate).toHaveBeenCalledWith(rows.slice(0,10));
