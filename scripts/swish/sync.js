@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Client } = require('pg');
 const { easternDay, read } = require('./sample');
+const { closingPlays } = require('./closingPlays');
 const snapshots = require('../../services/nbaSnapshots');
 const teams = require('../../services/teamService');
 const players = require('../../services/playerService');
@@ -40,11 +41,14 @@ function summaryFields(id, data) {
   const { header, boxscore, injuries, seasonseries } = data;
   assert.equal(String(header?.id), String(id));
   assert.equal(header.competitions[0].competitors.length, 2);
+  const result = { header, boxscore, injuries, seasonseries };
   if (phase(header) === 'post') {
     assert.equal(boxscore?.teams?.length, 2);
     assert.equal(boxscore?.players?.length, 2);
+    const closing = closingPlays(data);
+    if (closing.length) result.closingPlays = closing;
   }
-  return { header, boxscore, injuries, seasonseries };
+  return result;
 }
 
 async function sync(client, mode, limit = Infinity) {
