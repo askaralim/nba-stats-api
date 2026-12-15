@@ -524,12 +524,15 @@ The API returns data in consistent, well-structured formats. See frontend data m
 The ECS recap and daily notes use `gpt-6.2-sol` through the existing gateway. News translation still uses `GPT_MODEL`. A 16-model sample included two comeback games and two player lines. The finalists also wrote from a real top ten. The gateway rejected some `gpt-6.3-astra` requests with HTTP 402. This was a small editorial comparison, not a latency or pricing benchmark.
 
 - Keep `scope=all&insight=false` for the full ranking. Fetch `scope=briefs` separately on the same date. Up to ten rows, only finished players eligible, optional `insight`. Persist accepted notes by game and player. Model changes and cache expiry do not regenerate saved content. Use the local statistical line when absent.
-- ECS recaps use collected finals or a completed ESPN boxscore. Verified quarter totals establish leads. Code supplies the final score and winner. Numeric and format checks reduce errors but do not prove every attribution. Check games 401910093 and 401910102 and distinguish `source=stats` from model output.
-- Run `npm test -- tests/unit/swishEditorial.test.mjs tests/integration/swishBriefs.test.mjs` for the focused regression suite.
+- The existing game collector keeps verified scoring, misses, steals and rebounds from the last five minutes of the final period in `closingPlays`. All period totals must reconcile and every event in the final period must match the running score. A missing or inconsistent feed leaves the boxscore available. No extra upstream call is needed to read a recap.
+- Recaps use the last lead change, opportunity to tie, or late challenge and response. Without those events they use standout players and verified changes in the score. Check player credits and clocks against games 401910105, 401910110 and 401910113. The checks cannot establish every attribution or name translation. `source=stats` indicates a statistical fallback.
+- Run `npm test -- tests/unit/closingPlays.test.mjs tests/unit/swishEditorial.test.mjs tests/integration/swishBriefs.test.mjs` for the focused regression suite.
 
 #### Durable editorial results
 
 Apply [editorial.sql](scripts/swish/editorial.sql) as swish_admin on the dedicated RDS before deploying. With `SWISH_RDS_FINALS=true`, the first request for a completed game or a finished daily leader generates missing content on demand. The API reads `swish_v1.ai_editorial` by `game:<gameId>` or `brief:<gameId>:<playerId>` and commits accepted results before returning them. The API role has SELECT and INSERT only. A row does not expire. Corrections require explicit review.
+
+When an approved correction exists in `swish_v1.nba_snapshots` (kind `recap`, entity ID equal to the game ID), the finalized game uses its `summary` and `fetched_at` only if `score` matches the final away and home scores. Store the model and reviewed text together. This leaves the original AI row untouched and avoids a second generation. Clear the API response cache on publication. To revert, redeploy the prior reader or retire the reviewed snapshot through the maintenance process.
 
 Overlapping requests use PostgreSQL transaction locks. Busy records and database failures can temporarily return statistical text. Such fallbacks are never stored as AI output. Failed or interrupted generations without a committed row can retry. Model usage logs record gateway-reported token counts when provided. No budget cutoff is applied.
 

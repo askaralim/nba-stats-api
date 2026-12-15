@@ -178,8 +178,10 @@ async function briefs(players) {
 
 async function collectedGame(id) {
   const { rows } = await db.query(
-    `SELECT t.name, g.periods, g.event_quality, g.highlights, s.pts, s.tpm, s.ftm, s.fgm, s.fga, s.oreb,
-            p.name AS player, l.pts AS points, l.reb, l.ast,
+    `SELECT t.name, g.periods, g.event_quality, g.highlights, s.pts,
+            p.name AS player, l.pts AS points, l.reb, l.ast, l.tpm, l.tpa,
+            snap.payload->'closingPlays' AS closing, revision.payload AS revision,
+            revision.fetched_at AS revised_at,
             (SELECT jsonb_object_agg(x.player_id, a.name)
                FROM public.player_games x JOIN public.players a USING(player_id)
               WHERE x.game_id=g.game_id AND x.team_id=s.team_id) AS names
@@ -188,37 +190,96 @@ async function collectedGame(id) {
        JOIN LATERAL (SELECT * FROM public.player_games x WHERE x.game_id=g.game_id
          AND x.team_id=s.team_id ORDER BY x.pts DESC, x.gis DESC LIMIT 1) l ON true
        JOIN public.players p ON p.player_id=l.player_id
+       LEFT JOIN swish_v1.nba_snapshots snap ON snap.kind='game' AND snap.entity_id=g.game_id AND s.team_id=g.away_id
+       LEFT JOIN swish_v1.nba_snapshots revision ON revision.kind='recap' AND revision.entity_id=g.game_id AND s.team_id=g.away_id
       WHERE g.game_id=$1 AND g.status='STATUS_FINAL' ORDER BY (s.team_id=g.away_id) DESC`, [id]);
   if (rows.length !== 2) return null;
-  const { periods, event_quality, highlights } = rows[0];
+  const { periods, event_quality, highlights, closing, revision, revised_at } = rows[0];
   const deficit = ['verified','reconstructed'].includes(event_quality) && highlights.find(h => h.kind === 'deficit');
   return {
     teams: rows.map(r => ({ name: getTeamNameZhCn(r.name.split(' ').at(-1)), score: r.pts,
-      threes: r.tpm, made: r.fgm, attempts: r.fga, free: r.ftm, offensive: r.oreb, names: r.names,
-      player: `${r.player} ${r.points}分${r.reb}篮板${r.ast}助攻` })),
+      names: r.names, leader: r.player, points: r.points, reb: r.reb, ast: r.ast, tpm: r.tpm, tpa: r.tpa })),
     periods, deficit: deficit ? Math.abs(deficit.after[0]-deficit.after[1]) : 0,
-    highlights: event_quality === 'verified' ? highlights : []
+    highlights: event_quality === 'verified' ? highlights : [], closingPlays: closing || [],
+    // Manually reviewed corrections leave the original, insert-only AI archive intact.
+    revision: revision?.summary && rows.every((r,i) => r.pts === revision.score?.[i])
+      ? { summary: revision.summary, source: 'ai', generatedAt: revised_at.toISOString() } : null
   };
 }
 
-function fromBox(game, box) {
+function fromBox(game, box, closingPlays = []) {
   const sides = [game.awayTeam, game.homeTeam];
-  const totals = [box.teamStatistics?.team1, box.teamStatistics?.team2];
   return {
-    teams: sides.map(t => {
-      const row = totals.find(x => x?.teamAbbreviation === t.abbreviation);
-      const [made, attempts] = (row?.fieldGoals || '').split('-').map(Number);
-      return { name: t.nameZhCN || getTeamNameZhCn(t.name), score: Number(t.score), made, attempts,
-        threes: row?.threePointers?.split('-').map(Number)[0], free: row?.freeThrows?.split('-').map(Number)[0],
-        offensive: row?.offensiveRebounds };
+    teams: sides.map((t,i) => {
+      const team = box.teams?.find(x => x.homeAway === (i ? 'home' : 'away'));
+      const players = [...(team?.starters || []), ...(team?.bench || [])].filter(p => p.stats && !p.didNotPlay);
+      const best = players.sort((a,b) => b.stats.points - a.stats.points)[0];
+      const [tpm,tpa] = (best?.stats.threePointers || '').split('-').map(Number);
+      return { name: t.nameZhCN || getTeamNameZhCn(t.name), score: Number(t.score),
+        names: Object.fromEntries(players.map(p => [p.athleteId, p.name])),
+        leader: best?.name, points: Number(best?.stats.points), reb: Number(best?.stats.rebounds),
+        ast: Number(best?.stats.assists), tpm, tpa };
     }),
     periods: (sides[0].periods || []).map(({period,score}) =>
-      [score, sides[1].periods?.find(x => x.period === period)?.score])
+      [Number(score), Number(sides[1].periods?.find(x => x.period === period)?.score)]),
+    closingPlays
   };
 }
 
-// Clocks and scoring credit come directly from verified plays. Don't ask the
-// writer to infer a shot type or player from the period totals.
+const clockText = clock => clock.replace(/^0:/, '').replace(':', '分').replace(/\.0$/, '') + '秒';
+const periodText = n => n === 4 ? '末节' : n === 5 ? '加时赛' : '第'+(n-4)+'个加时';
+
+// Prefer the last lead change, a shot to tie or take the lead, or the last
+// challenge and reply. Don't frame late free throws in a blowout as decisive.
+function closingSequence(plays, teams, w, period) {
+  const margin = score => score[w] - score[1-w];
+  const shotValue = p => p.action.includes('三分') ? 3 : p.action.includes('罚球') ? 1 : 2;
+  if (!plays.length || !teams.every((t,i) => plays.at(-1).after[i] === t.score) ||
+      !plays.every(p => p.quarter === period && teams[p.side]?.names?.[p.player])) return [];
+  const lead = plays.findLastIndex(p => p.points && margin(p.before) <= 0 && margin(p.after) > 0);
+  const chance = plays.findLastIndex(p => p.side !== w && p.action.endsWith('不中') &&
+    margin(p.before) > 0 && margin(p.before) <= shotValue(p));
+  const push = plays.findLastIndex(p => p.side !== w && p.points && margin(p.after) <= 6);
+  const at = Math.max(lead, chance, push);
+  if (at < 0) return [];
+  const start = at === lead ? plays.findLastIndex((p,i) => i < at && p.points) : at - 1;
+  const first = start >= 0 && ((at === lead && Math.abs(margin(plays[start].after)) <= 3) ||
+    (at === push && plays[start].action === '抢断' && plays[start].player === plays[at].player)) ? start : at;
+  const events = plays.slice(first, at + 1).filter(p => p.points || p === plays[at] || p.action === '抢断');
+  if (at !== lead) {
+    const rebound = plays[at+1];
+    if (at === chance && rebound?.action === '防守篮板') events.push(rebound);
+    const next = plays.find((p,i) => i > at && p.points);
+    if (next?.side === w) events.push(next);
+  }
+  // A free throw followed by a tying basket can erase a two-possession
+  // lead in seconds. Keep both scores, including the setup, in that case.
+  if (at === lead && first >= 2 && plays[first-1].points === 1 &&
+      plays[first-1].side !== w && plays[first-2].points && plays[first-2].side === w &&
+      plays[first-2].clock === plays[first-1].clock && margin(plays[first-2].after) >= 4) {
+    events.unshift(plays[first-2],plays[first-1]);
+  }
+  return events.map(p => {
+    const team = teams[p.side], name = team.names[p.player], pass = team.names[p.assist];
+    const pair = p.freeThrow === 1 && p.freeThrows === 2 && p.points === 1 && plays.some(x =>
+      x.clock === p.clock && x.player === p.player && x.freeThrow === 2 && x.points === 1 && x.before[p.side] === p.after[p.side]);
+    const after = [...p.after];
+    if (pair) after[p.side]++;
+    const time = clockText(p.clock);
+    const action = pair ? '两罚全中' : p.action.endsWith('篮板') ? '抢下'+p.action : p.action;
+    const gap = after[p.side] - after[1-p.side];
+    const score = after[p.side]+'比'+after[1-p.side];
+    const note = !p.points ? '' : gap === 0 ? `，追成${after[0]}平` :
+      gap < 0 ? `，追至${score}` : margin(p.before) <= 0 && p.side === w ? `，${team.name}以${score}领先` : `，${score}`;
+    const chanceToTie = p.action.endsWith('不中') && shotValue(p) === -gap;
+    const setup = chanceToTie ? team.name+'只差'+(-gap)+'分，' : '';
+    const line = `还剩${time}，${setup}${name}${pass ? '接'+pass+'传球' : ''}${action}${note}`;
+    return { time, name, pass, action, line, gap, fact: `${team.name} ${line}（${score}，${gap === 0 ? '战平' :
+      (gap < 0 ? '落后' : '领先')+Math.abs(gap)+'分'}${p.distance ? '，'+p.distance+'英尺' : ''}）` };
+  });
+}
+
+// Older snapshots may only have one verified highlight.
 function gameMoment(highlights, w, win, periods) {
   const h = highlights.find(e => e.kind === 'lead' && e.side === w && e.quarter >= 4);
   const other = 1-w;
@@ -226,40 +287,19 @@ function gameMoment(highlights, w, win, periods) {
       h.after[w] > h.after[other] && h.after[other] === h.before[other]) {
     const points = h.after[w] - h.before[w];
     const actor = win.names?.[h.player];
-    const period = h.quarter === 4 ? '第四节' : periods.length === 5 ? '加时赛' : '第'+(h.quarter-4)+'个加时';
-    const time = h.clock.replace(/^0:/, '').replace(':', '分').replace(/\.0$/, '');
-    const when = Number(time) === 0 ? period+'结束时' : period+'还剩'+time+'秒';
+    const when = periodText(h.quarter)+'还剩'+clockText(h.clock);
     const scorer = actor ? `${actor} ${h.steal ? '抢断后' : ''}拿到${points}分，` : '';
     const lead = h.before[w] === h.before[other] ? '领先' : '反超';
     return `${when}，${scorer}${win.name}以${h.after[w]}比${h.after[other]}${lead}，此后再没被追平。`;
   }
-  const run = highlights.find(e => e.kind === 'run' && e.from.quarter === e.to.quarter && e.from.quarter <= 4);
+  const run = highlights.find(e => e.kind === 'run' && e.from.quarter === e.to.quarter && e.from.quarter >= 3 && e.from.quarter <= 4);
   if (!run || periods.length > 4 || run.from.before[w] - run.from.before[other] >= 15) return '';
   const before = run.from.before, after = run.to.after;
-  const period = ['首节','第二节','第三节','第四节'][run.from.quarter-1];
+  const period = run.from.quarter === 3 ? '第三节' : '第四节';
   return `${period}，${win.name}连得${run.length}分，把比分从${before[w]}比${before[other]}改写成${after[w]}比${after[other]}。`;
 }
 
-// Two-pointers, threes and free throws are disjoint. Paint and fast-break
-// points overlap those categories and cannot be added to explain the margin.
-function scoringEdge(win, lose) {
-  if (![win, lose].every(t => 2*t.made + t.threes + t.free === t.score)) return '';
-  const threes = win.threes - lose.threes;
-  const free = win.free - lose.free;
-  if (win.made === lose.made && threes > 0 && free > 0) {
-    const volume = win.attempts < lose.attempts ? `${win.name}少出手${lose.attempts-win.attempts}次，却和${lose.name}` : '两队';
-    return `${volume}同样投进${win.made}球。${win.name}多进${threes}记三分，罚球也多中${free}个。`;
-  }
-  const edges = [['两分球',2*(win.made-lose.made-threes)], ['三分球',3*threes],
-    ['罚球',free]].sort((a,b) => b[1]-a[1]);
-  const [label, gap] = edges[0];
-  const rest = win.score - lose.score - gap;
-  const others = edges.slice(1).map(e => e[0]).join('和');
-  const balance = rest === 0 ? '两队打平' : (rest > 0 ? win.name : lose.name)+'多拿'+Math.abs(rest)+'分';
-  return `${win.name}靠${label}多拿${gap}分，单看${others}，${balance}。`;
-}
-
-function story({ teams, periods, deficit, highlights = [] }) {
+function story({ teams, periods, deficit, highlights = [], closingPlays = [] }) {
   const w = Number(teams[1].score > teams[0].score);
   const win = teams[w], lose = teams[1-w];
   const final = `${win.name}${win.score}比${lose.score}击败${lose.name}。`;
@@ -267,69 +307,114 @@ function story({ teams, periods, deficit, highlights = [] }) {
   if (deficit) facts.push(`${win.name}最多落后${deficit}分`);
   const valid = periods.length >= 4 && teams.every((t,i) => periods.every(q => Number.isInteger(q[i])) &&
     periods.reduce((sum,q) => sum+q[i],0) === t.score);
+  const closing = valid ? closingSequence(closingPlays, teams, w, periods.length) : [];
+  const overtime = valid && periods.length > 4;
+  let turn = '', context = '';
   if (valid) {
     const sum = [0,0];
     periods.forEach((q,i) => {
       sum[0]+=q[0]; sum[1]+=q[1];
-      const label = ['首节','第二节','第三节','第四节'][i] || (periods.length === 5 ? '加时' : '第'+(i-3)+'个加时');
+      const label = ['首节','第二节','第三节','第四节'][i] || periodText(i+1);
       const margin = sum[w]-sum[1-w];
       const diff = q[w]-q[1-w];
       facts.push(`${label}${win.name}单节${q[w]}比${q[1-w]}，${diff>=0?'净胜':'净负'}${Math.abs(diff)}分，节末${sum[w]}比${sum[1-w]}，${margin === 0 ? '战平' : (margin>0?'领先':'落后')+Math.abs(margin)+'分'}`);
     });
-  }
-  for (const t of teams) {
-    if (t.player) facts.push(t.name+'的'+t.player);
-    if (t.threes != null) facts.push(t.name+'投进'+t.threes+'记三分');
-    if (t.offensive != null) facts.push(t.name+'抢到'+t.offensive+'个前场篮板');
-  }
-  if (win.threes != null && lose.threes != null) {
-    const gap = Number(win.threes)-Number(lose.threes);
-    if (gap) facts.push(`${win.name}比${lose.name}${gap>0?'多':'少'}进${Math.abs(gap)}记三分，三分得分相差${Math.abs(gap)*3}分`);
-  }
-  let turningPoint = '';
-  if (valid) {
-    const last = periods.length - 1;
-    const q = periods[last];
+    const q = periods.at(-1);
     const before = win.score - lose.score - q[w] + q[1-w];
-    if (last > 3) {
-      turningPoint = `${win.name}在${last === 4 ? '加时赛' : '最后一个加时'}打出${q[w]}比${q[1-w]}。`;
-    } else if (before <= 0) {
-      turningPoint = `${win.name}前三节${before ? '落后'+Math.abs(before)+'分' : '与对手战平'}，末节打出${q[w]}比${q[1-w]}。`;
-    } else {
-      const half = periods[0][w]+periods[1][w]-periods[0][1-w]-periods[1][1-w];
-      if (half < 0) turningPoint = `${win.name}从半场落后${-half}分到第三节结束领先${before}分。`;
+    const half = periods[0][w]+periods[1][w]-periods[0][1-w]-periods[1][1-w];
+    if (overtime) turn = `${win.name}在${periodText(periods.length)}打出${q[w]}比${q[1-w]}。`;
+    else if (half >= 10 && half - (win.score-lose.score) >= 8) {
+      context = `${win.name}半场领先${half}分。`;
+      turn = context + (closing.length ? '' : `${lose.name}下半场把分差缩小到${win.score-lose.score}分。`);
+    } else if (before <= 0) turn = `${win.name}前三节${before ? '落后'+Math.abs(before)+'分' : '与对手战平'}，末节打出${q[w]}比${q[1-w]}。`;
+    else if (half < 0) turn = `${win.name}从半场落后${-half}分到第三节结束领先${before}分。`;
+    if (turn) facts.push(turn);
+  }
+
+  const leaders = [win,lose].filter(t => t.leader && Number.isFinite(t.points));
+  for (const t of leaders) {
+    const line = [t.name+'的'+t.leader+'全场得到'+t.points+'分'];
+    if (Number.isFinite(t.reb)) line.push(t.reb+'篮板');
+    if (Number.isFinite(t.ast)) line.push(t.ast+'助攻');
+    if (t.tpm && t.tpa >= t.tpm) line.push(`三分${t.tpa}投${t.tpm}中，投进${t.tpm}记三分`);
+    facts.push(line.join('，'));
+  }
+  const duel = leaders.map(t => `${t.name}的${t.leader}${t.tpm >= 5 ? '投进'+t.tpm+'记三分，' : ''}拿下${t.points}分`).join('，');
+  const sequence = closing.map((p,i) => p.time === closing[i-1]?.time ? p.line.split('，').slice(1).join('，') : p.line);
+  const moment = closing.length ? periodText(periods.length)+sequence.join('。')+'。' :
+    valid ? gameMoment(highlights, w, win, periods) : '';
+  if (closing.length) facts.push(periodText(periods.length)+'按时间先后', ...closing.map(p => p.fact));
+  else if (moment) facts.push(moment);
+  if (leaders.length === 2 && leaders.every(t => t.points >= 40)) context = duel+'。';
+  const detail = closing.length ? context + moment :
+    (moment || turn) + (duel ? duel+'。' : '');
+  return { final, facts, moment, closing, leaders, fallback: detail+(detail ? '最终，' : '')+final, overtime };
+}
+
+function checkedRecap(raw, { facts, closing, leaders, overtime, moment }) {
+  const actors = new Set([...leaders.map(t => t.leader), ...closing.flatMap(p => [p.name,p.pass])].filter(Boolean));
+  const used = new Map();
+  const body = raw.replaceAll('；','。').replace(/【([^|】]+)\|([一-龥·]{1,12})】/g, (tag, name, zh) => {
+    if (!actors.has(name) || (used.has(name) && used.get(name) !== zh)) return tag;
+    used.set(name,zh);
+    return zh;
+  });
+  if (!/[。！]$/.test(body) || body.length > 135 || !supported(body, facts) ||
+      /【|】|[a-zA-Z]|失误|\d+:\d+|击败|战胜|险胜|绝平|连得|单看|只算|多拿|合计|分差来自|算进去|净胜|净负|吹罚|犯规|暂停/.test(body) ||
+      overtime !== (closing.length ? body : moment + body).includes('加时') || (actors.size && !used.size)) return '';
+  const scores = body.match(/\d+比\d+/g) || [];
+  if (scores.some(score => !facts.some(f => f.match(/\d+比\d+/g)?.includes(score)))) return '';
+  for (const [claim] of body.matchAll(/(?:领先|落后|追到只差|只差)\d+分|\d+投\d+中|\d+记三分|\d+平|\d+英尺/g)) {
+    if (!facts.some(f => f.includes(claim.replace(/追到只差|只差/, '落后')))) return '';
+  }
+  if (closing.length) {
+    const tie = closing.findLast(p => p.gap === 0 && p.action.endsWith('命中'));
+    const anchors = [tie || closing[0], closing.at(-1)];
+    if (!anchors.every(p => body.includes(p.time) && used.has(p.name))) return '';
+  }
+  for (const t of leaders) {
+    const alias = used.get(t.leader);
+    if (!alias) continue;
+    for (const [,points] of body.matchAll(new RegExp(alias+'(?:全场)?(?:拿下|砍下|得到|贡献|拿到|独得|攻下)([0-9]+)分','g'))) {
+      if (Number(points) !== t.points) return '';
     }
   }
-  const moment = valid ? gameMoment(highlights, w, win, periods) : '';
-  const edge = scoringEdge(win, lose);
-  if (edge) facts.push(edge);
-  const detail = edge || (win.player ? `${win.name}的${win.player}。` : '');
-  const fallback = (moment || turningPoint) + detail + (detail ? '最终，' : '') + final;
-  return { final, facts, moment, fallback, overtime: valid && periods.length > 4 };
+  if (!closing.length && /还剩|追平|扳平|罚中|两罚|抛投|扣篮|跳投|上篮|抢断|后仰|罚球/.test(body)) return '';
+  for (const sentence of body.split(/[。！]/)) {
+    const at = [...sentence.matchAll(/(?:\d+分)?\d+(?:\.\d+)?秒/g)].map(m => m[0]);
+    const relevant = at.length ? closing.filter(p => at.includes(p.time)) : closing;
+    // A final margin isn't evidence of how close it was before the shot.
+    for (const [,n] of sentence.matchAll(/(?:只差|仅差|还差|分差缩到|分差缩小到)(\d+)分/g)) {
+      if (closing.length && !relevant.some(p => p.gap === -Number(n))) return '';
+    }
+    for (const time of at) {
+      if (!relevant.some(p => p.time === time && used.has(p.name) && sentence.includes(used.get(p.name)))) return '';
+    }
+    for (const [move] of sentence.matchAll(/抢断|上篮|后仰|抛投|跳投|扣篮|两罚全中|不中|三分命中|防守篮板/g)) {
+      if (!relevant.some(p => p.action.includes(move) && used.has(p.name) && sentence.includes(used.get(p.name)))) return '';
+    }
+  }
+  return body;
 }
 
 async function summary(game) {
-  const {final, facts, moment, fallback, overtime} = story(game);
+  const draft = story(game);
+  const {final, facts, closing, fallback} = draft;
   if (ai.apiKey && facts.length) {
     try {
-      const body = await write([
-        '写给已经看过比分的球迷。像中文篮球记者复盘比赛，直接写两句正文，45至95字。系统另附终场句。',
-        moment ? `系统会在你之前写下「${moment}」接着解释两队差距，不重复这个回合。` :
-          '开头直奔转折，写清领先方和分差如何改变。有加时就交代加时，不按节复述。',
-        '挑一个光看比分猜不到的对照。尤其留意某项得分优势超过总分差，另一队从哪里补回来。也可以写输球方的亮点。句子有长短，不下空泛结论。',
-        '只用下面的原数字、原姓名和明确给出的对照。保留比分顺序。球员数据全是全场统计，不能拆给某节。不要编投篮方式、回合、时间、战术、因果或排名。用中文节次和阿拉伯数字，不加标题。',
+      const raw = await write([
+        '你是中文篮球编辑。读者面前已经有比分和分节表。写2到3句有现场感的赛后短稿，65到115字，直接交正文。系统另附终场句。',
+        closing.length ? '把最后几球写成一次交锋。交代谁在何时做了什么，对手如何回应。保留首尾两个动作和对应倒计时，有追平一球务必写出倒计时。照抄秒数，仅一个动作就写一个。若有扳平或反超机会，点明那一球的意义。' :
+          '没有核实的最后几球。用具体球员的反差和比分转折讲故事。不能编造回合、时刻或动作。',
+        '选一条主线。若对手几秒内追平，写清原本差几分、怎么抹平、谁又回应。若有人错过扳平机会，写当时差几分，切勿套用终场分差。避免每句都以还剩几秒开头。',
+        '若双方各有人至少40分，或半场领先两位数险些被追上，用一句话点出背景。其他情况直接切入关键回合。加时要说加时。',
+        '球员每次出现都必须写成【英文原名|常用中文简称】，竖线用半角。写中文队名。不列技术统计，不做得分加减法，不写按节流水账或感叹。',
+        '只用下列事实，保留原数字与比分顺序，数字和单位间不空格。全场数据不能当成单节数据。不得补写战术、防守、心理、绝杀、压哨、纪录、罚球原因、胜负定论。不要标题、换行和终场句。',
+        !closing.length && draft.moment ? '系统会先写转折，接着只写球员全场表现。' : '',
         final, ...facts
-      ].join('\n'), 420);
-      const names = body.match(/[A-Za-z]+/g) || [];
-      const scores = body.match(/\d+比\d+/g) || [];
-      const margins = [...body.matchAll(/(?:领先|落后|净胜|净负|多拿|多进|少进|多中|少出手)\d+(?:分|记|个|次)/g)];
-      if (names.every(name => facts.some(f => f.includes(name))) && /[。！]$/.test(body) && body.length <= 135 &&
-          supported(body, facts) && !/失误|\d+:\d+|击败|战胜|险胜|还剩|绝平|连得|扣篮|跳投|三分命中率/.test(body) &&
-          scores.every(score => facts.some(f => f.match(/\d+比\d+/g)?.includes(score))) &&
-          margins.every(([claim]) => facts.some(f => f.includes(claim))) &&
-          overtime === (moment + body).includes('加时')) {
-        return { summary: moment + body + '最终，' + final, source: 'ai' };
-      }
+      ].join('\n'), 640);
+      const body = checkedRecap(raw, draft);
+      if (body) return { summary: (closing.length ? '' : draft.moment) + body + '最终，' + final, source: 'ai' };
     } catch (e) {
       logger.warn({ component: 'recap', reason: e.status || e.name }, 'Using statistical recap');
     }
@@ -338,6 +423,7 @@ async function summary(game) {
 }
 
 async function savedSummary(id, game) {
+  if (game.revision) return game.revision;
   const key = 'game:' + id;
   let fallback;
   const stored = await loadOrGenerate([key], model, async () => {

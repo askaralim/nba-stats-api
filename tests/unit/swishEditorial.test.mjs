@@ -31,7 +31,7 @@ it('anchors the score and identifies the third-quarter swing', async () => {
   const facts = editor.story(game).facts.join(' ');
   expect(facts).toContain('节末51比57，落后6分');
   expect(facts).toContain('节末83比81，领先2分');
-  expect(facts).toContain('多进5记三分');
+  expect(facts).not.toContain('多拿');
   reply('勇士第三节打出32比24，把半场落后6分改写为领先2分。');
   const result = await editor.summary(game);
   expect(result.source).toBe('ai');
@@ -77,21 +77,19 @@ it('falls back on gateway errors and rejects the wrong shooting split', async ()
   expect((await editor.summary(game)).summary).toContain('半场落后6分到第三节结束领先2分');
 });
 
-it('shows why 41 makes each still produced a ten-point gap, including before archival', async () => {
+it('uses players and shooting context even before the finals import', async () => {
   const sides = game.teams.map((t,i) => ({ nameZhCN:t.name, score:t.score, abbreviation:['GS','CLE'][i],
     periods:game.periods.map((q,j) => ({period:j+1,score:q[i]})) }));
-  const box = {teamStatistics:{
-    team1:{teamAbbreviation:'CLE',fieldGoals:'41-86',threePointers:'10-41',freeThrows:'14-22'},
-    team2:{teamAbbreviation:'GS',fieldGoals:'41-76',threePointers:'15-36',freeThrows:'19-26'}
-  }};
-  const input = editor.fromBox({awayTeam:sides[0],homeTeam:sides[1]},box);
-  const request = reply('勇士少出手10次，却和骑士同样投进41球。差别在这5记额外的三分，以及罚球线上多中的5个球。');
+  const input = editor.fromBox({awayTeam:sides[0],homeTeam:sides[1]}, {teams:[{homeAway:'away',
+    starters:[{name:'S. Curry',athleteId:'30',stats:{points:'40',threePointers:'8-14'}}]}]});
+  const request = reply('【S. Curry|库里】投进8记三分，拿下40分。勇士半场落后6分，第三节结束已领先2分。');
   const recap = await editor.summary(input);
   expect(recap.source).toBe('ai');
-  expect(JSON.parse(request.mock.calls[0][1].body).messages[0].content).toContain('罚球也多中5个');
-  expect(editor.story(input).fallback).toContain('同样投进41球');
-  input.teams[0].free = 21;
-  expect(editor.story(input).fallback).not.toContain('同样投进41球');
+  expect(recap.summary).toContain('库里投进8记三分');
+  expect(JSON.parse(request.mock.calls[0][1].body).messages[0].content).toContain('三分14投8中');
+  expect(editor.story(input).fallback).toContain('S. Curry投进8记三分');
+  reply('勇士靠两分球多拿12分，单看三分球和罚球，骑士多拿2分。');
+  expect((await editor.summary(input)).source).toBe('stats');
 });
 
 it('credits a verified lead change to the actual scorer, never the top scorer by default', async () => {
@@ -105,8 +103,10 @@ it('credits a verified lead change to the actual scorer, never the top scorer by
       names:{21:'C. Example'}}
   ];
   dbQuery.mockResolvedValue({rows});
+  rows[1].reb = 15;
+  rows[1].ast = 8;
   rows[0].event_quality = 'verified';
-  const request = reply('马刺三分比快船少进4记，两分球却多拿12分。');
+  const request = reply('【B. Example|乙】全场得到46分，另有15篮板和8助攻。');
   const verified = await editor.summary(await editor.collectedGame('42'));
   expect(verified.source).toBe('ai');
   expect(verified.summary).toContain('加时赛还剩24.1秒，C. Example 抢断后拿到2分，马刺以106比105反超');
@@ -132,4 +132,67 @@ it('rejects shots and assists borrowed from another statistic in the same line',
     fieldGoals:'11-18',threePointers:'5-8',points:31,assists:1,turnovers:0,steals:1,blocks:3,rebounds:8
   }}));
   expect((await editor.briefs(players)).map(p => p.insight)).toEqual([undefined,undefined]);
+});
+
+const finish = {
+  teams: [{ name:'篮网', score:108, names:{ r:'Julius Randle', d:'Egor Demin' } },
+    { name:'活塞', score:106, names:{ j:'Daniss Jenkins' } }],
+  periods:[[22,28],[30,24],[25,29],[31,25]],
+  closingPlays:[
+    {clock:'1.8',quarter:4,player:'j',side:1,before:[106,103],after:[106,106],points:3,action:'三分命中'},
+    {clock:'0.3',quarter:4,player:'r',assist:'d',side:0,before:[106,106],after:[108,106],points:2,action:'转身后仰跳投命中'}
+  ]
+};
+
+it('keeps the tying three and the answer together, even without an AI key', async () => {
+  const body = '还剩1.8秒，【Daniss Jenkins|詹金斯】投进三分，追成106平。还剩0.3秒，【Julius Randle|兰德尔】接【Egor Demin|杰明】传球，转身后仰跳投命中。';
+  reply(body);
+  const accepted = await editor.summary(finish);
+  expect(accepted.source).toBe('ai');
+  expect(accepted.summary).toContain('兰德尔接杰明传球');
+  for (const wrong of [body.replace('0.3秒','1.8秒'),body.replace('Julius Randle','Other Player'),
+    body.replace('跳投','扣篮'),body.replace('还剩0.3秒','压哨'),body.replace('106平','103平')]) {
+    reply(wrong);
+    expect((await editor.summary(finish)).source).toBe('stats');
+  }
+  ai.apiKey = '';
+  expect((await editor.summary(finish)).summary).toContain('追成106平。还剩0.3秒，Julius Randle接Egor Demin传球转身后仰跳投命中');
+  const changed = { ...finish, closingPlays: [finish.closingPlays[0]] };
+  expect(editor.story(changed).closing).toHaveLength(0);
+});
+
+it('records the missed chance to tie, the rebound and the two free throws, not an early run', async () => {
+  const input = {
+    teams:[{ name:'森林狼',score:119,names:{b:'Ball',m:'McDaniels'} },{ name:'爵士',score:115,names:{l:'Markkanen'} }],
+    periods:[[35,23],[26,19],[27,37],[31,36]],
+    highlights:[{kind:'run',length:10,from:{quarter:1,before:[0,0]},to:{quarter:1,after:[10,0]}}],
+    closingPlays:[
+      {clock:'5.1',quarter:4,player:'l',side:1,before:[117,115],after:[117,115],points:0,action:'突破抛投不中'},
+      {clock:'5.1',quarter:4,player:'m',side:0,before:[117,115],after:[117,115],points:0,action:'防守篮板'},
+      {clock:'4.3',quarter:4,player:'b',side:0,before:[117,115],after:[118,115],points:1,action:'罚球命中',freeThrow:1,freeThrows:2},
+      {clock:'4.3',quarter:4,player:'b',side:0,before:[118,115],after:[119,115],points:1,action:'罚球命中',freeThrow:2,freeThrows:2}
+    ]
+  };
+  const draft = editor.story(input);
+  const recap = '森林狼半场领先19分。还剩5.1秒，爵士只差2分，【Markkanen|马尔卡宁】突破抛投不中；还剩4.3秒，【Ball|鲍尔】两罚全中。';
+  reply(recap);
+  expect((await editor.summary(input)).source).toBe('ai');
+  reply(recap.replace('只差2分','只差4分'));
+  expect((await editor.summary(input)).source).toBe('stats');
+  expect(draft.fallback).toContain('半场领先19分');
+  expect(draft.fallback).toContain('Markkanen突破抛投不中。McDaniels抢下防守篮板');
+  expect(draft.fallback).toContain('Ball两罚全中');
+  expect(draft.fallback).not.toContain('连得');
+});
+
+it('reads a reviewed revision only for the matching final score without another model call', async () => {
+  const rows = ['Brooklyn Nets','Detroit Pistons'].map((name,i) => ({name,pts:i?106:108,periods:finish.periods,
+    revision:{summary:'审核稿',score:[108,106]},revised_at:new Date(),highlights:[],closing:finish.closingPlays}));
+  vi.spyOn(db,'query').mockResolvedValue({rows});
+  const fetch = reply('不应生成');
+  const saved = await editor.savedSummary('42',await editor.collectedGame('42'));
+  expect(saved).toMatchObject({source:'ai',summary:'审核稿'});
+  expect(fetch).not.toHaveBeenCalled();
+  rows[0].revision.score[0] = 109;
+  expect((await editor.collectedGame('42')).revision).toBeNull();
 });

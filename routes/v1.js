@@ -197,7 +197,7 @@ async function getGameSummaryPayload(gameId) {
   if (!boxscore) throw new NotFoundError('Game boxscore');
 
   if (process.env.SWISH_RDS_FINALS === 'true') {
-    const game = editorial.fromBox(transformed, boxscore);
+    const game = editorial.fromBox(transformed, boxscore, summaryData.closingPlays);
     return editorial.savedSummary(gameId, game);
   }
 
