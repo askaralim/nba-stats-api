@@ -4,6 +4,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { Client } = require('pg');
 const { easternDay, read } = require('./sample');
 const { closingPlays } = require('./closingPlays');
+const { winProbability } = require('../../utils/transform/winProbability');
 const snapshots = require('../../services/nbaSnapshots');
 const teams = require('../../services/teamService');
 const players = require('../../services/playerService');
@@ -42,6 +43,8 @@ function summaryFields(id, data) {
   assert.equal(String(header?.id), String(id));
   assert.equal(header.competitions[0].competitors.length, 2);
   const result = { header, boxscore, injuries, seasonseries };
+  const trend = winProbability(data);
+  if (trend) result.winProbability = trend;
   if (phase(header) === 'post') {
     assert.equal(boxscore?.teams?.length, 2);
     assert.equal(boxscore?.players?.length, 2);

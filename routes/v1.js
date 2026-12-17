@@ -13,6 +13,7 @@ const teamService = require('../services/teamService');
 const newsService = require('../services/newsService');
 const playerService = require('../services/playerService');
 const gameTransformer = require('../utils/gameTransformer');
+const { winProbability } = require('../utils/transform/winProbability');
 const logger = require('../utils/logger');
 const { paginateArray, createPaginationMeta, paginationMiddleware } = require('../middleware/pagination');
 const { standardRateLimiter, strictRateLimiter } = require('../middleware/rateLimiter');
@@ -147,6 +148,10 @@ router.get('/nba/games/:gameId',
     }
     
     if (summaryData) {
+      if (transformed.gameStatus === 2 || transformed.gameStatus === 3) {
+        const trend = summaryData.winProbability ?? winProbability(summaryData);
+        if (trend?.length >= 2) transformed.winProbability = trend;
+      }
       const seasonSeries = gameTransformer.transformSeasonSeries(summaryData, transformed);
       if (seasonSeries) {
         transformed.seasonSeries = seasonSeries;

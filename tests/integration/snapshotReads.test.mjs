@@ -42,9 +42,10 @@ it('returns a confirmed empty slate, but signals a missing slate with 503', asyn
 
 it('reads live scores and Washington roster from snapshots', async () => {
   const transform = vi.spyOn(require('../../utils/gameTransformer'),'transformBoxscore').mockReturnValue({teams:[]});
+  const winProbability = [[1,720,0.51,0,0], [3,10.5,0.48,67,66]];
   const query = vi.spyOn(db,'query').mockImplementation(async (_, [kind,id]) => {
     if (kind==='roster' && id==='was') return { rows: [{payload:{roster:[{id:'2'}]}}] };
-    if (kind==='game' && id==='123456789') return { rows: [{payload:{boxscore:{},header:{
+    if (kind==='game' && id==='123456789') return { rows: [{payload:{boxscore:{},winProbability,header:{
       id,competitions:[{status:{type:{name:'STATUS_IN_PROGRESS'},period:3},
         competitors:['home','away'].map((homeAway,i)=>({homeAway,score:String(66+i),
           team:{id:String(i),abbreviation:i?'SA':'WSH',displayName:i?'San Antonio Spurs':'Washington Wizards'}}))}]
@@ -53,7 +54,7 @@ it('reads live scores and Washington roster from snapshots', async () => {
   });
   const game = await request(app).get('/api/v1/nba/games/123456789').expect(200);
   expect(transform).toHaveBeenCalledWith({},false);
-  expect(game.body.data).toMatchObject({gameStatus:2,homeTeam:{score:66},awayTeam:{score:67}});
+  expect(game.body.data).toMatchObject({winProbability,gameStatus:2,homeTeam:{score:66},awayTeam:{score:67}});
   await request(app).get('/api/v1/nba/teams/WSH/roster').expect(200);
   expect(query).toHaveBeenCalledWith(expect.any(String),['roster','was']);
 });
