@@ -34,6 +34,18 @@ it('keeps fractional seconds, multiple overtimes, and exact probabilities of 0 a
   ]);
 });
 
+it('ignores a stale score after a clock reset but keeps later corrections and late logging', () => {
+  const data = sample();
+  data.plays = [
+    play(655,4,'6:10',87,82),play(583,4,'6:01',87,84),
+    play(664,4,'36.1',95,97),play(657,4,'34.5',95,96),play(673,4,'28.7',95,96),
+  ];
+  data.winprobability = data.plays.map(p => prob(p.id,0.7));
+  expect(winProbability(data).map(p => p[1])).toEqual([370,361,36.1,28.7]);
+  data.plays = data.plays.slice(2,4);
+  expect(winProbability(data)).toBeUndefined();
+});
+
 it('never invents pregame or missing points and does not block a valid boxscore', () => {
   expect(summaryFields('123',sample('pre'))).not.toHaveProperty('winProbability');
   const data = sample();

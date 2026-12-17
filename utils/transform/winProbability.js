@@ -31,8 +31,20 @@ function winProbability({ header, plays, winprobability }) {
     if (clockPoints.get(key)?.sequence > sequence) continue;
     clockPoints.set(key, { sequence, point: [period, seconds, probability, awayScore, homeScore] });
   }
-  if (clockPoints.size < 2) return;
-  return [...clockPoints.values()].map(entry => entry.point).sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const ordered = [...clockPoints.values()].sort((a, b) =>
+    a.point[0] - b.point[0] || b.point[1] - a.point[1]);
+  const points = [];
+  let lastSequence = 0;
+  for (const { point, sequence } of ordered) {
+    const prev = points.at(-1);
+    // A clock reset can leave an older play after the corrected play. A newer
+    // scoring correction or a late entry alone is still valid.
+    if (prev?.[0] === point[0] && sequence > 0 && sequence < lastSequence &&
+        (point[3] < prev[3] || point[4] < prev[4])) continue;
+    points.push(point);
+    lastSequence = sequence;
+  }
+  if (points.length >= 2) return points;
 }
 
 module.exports = { winProbability };
