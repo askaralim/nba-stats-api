@@ -5,6 +5,7 @@
  */
 
 const crypto = require('crypto');
+const { espnRows } = require('./espnNews');
 const db = require('../config/db');
 const newsService = require('./newsService');
 const logger = require('../utils/logger');
@@ -96,8 +97,17 @@ async function insertNews(rows) {
             original_source_url, original_author, original_author_handle, author_avatar,
             translated_title, translated_content, translation_status,
             published_at, images, metadata
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-          ON CONFLICT (source_id) DO NOTHING`,
+          ) SELECT $1::varchar, $2, $3, $4::text, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13::jsonb, $14::jsonb
+          WHERE NOT EXISTS (
+            SELECT 1 FROM news n WHERE n.source_type='espn' AND n.source_id <> $1
+              AND n.published_at BETWEEN $12::timestamptz - interval '36 hours' AND $12::timestamptz + interval '36 hours'
+              AND n.metadata->>'headlineKey' = $14::jsonb->>'headlineKey'
+              AND lower(n.original_content) = lower($4::text)
+          )
+          ON CONFLICT (source_id) DO UPDATE
+            SET images = EXCLUDED.images, metadata = EXCLUDED.metadata
+            WHERE news.source_type = 'espn' AND EXCLUDED.images IS NOT NULL
+              AND (news.images IS NULL OR news.images = '[]'::jsonb)`,
           [
             row.source_id,
             row.source_type,
@@ -129,22 +139,12 @@ async function insertNews(rows) {
 }
 
 async function fetchEspnRows() {
-  const response = await fetch('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news?limit=10', {
+  const response = await fetch('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/news?limit=50', {
     signal: AbortSignal.timeout(12000)
   });
   if (!response.ok) throw new Error(`ESPN news HTTP ${response.status}`);
   const { articles } = await response.json();
-  return articles.filter(a => a.id && a.headline && a.description?.trim() && Date.parse(a.published))
-    .map(a => ({
-      source_id: `espn_${a.id}`,
-      source_type: 'espn',
-      original_title: a.headline,
-      original_content: a.description,
-      original_source_url: a.links?.web?.href || null,
-      original_author: a.byline || 'ESPN',
-      published_at: new Date(a.published),
-      translation_status: 'pending'
-    }));
+  return espnRows(articles);
 }
 
 /**

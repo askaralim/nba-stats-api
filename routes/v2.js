@@ -41,16 +41,21 @@ router.get('/nba/translated-news',
     const { limit, offset } = req.pagination;
     const orderBy = req.query.sort === 'created_at' ? 'created_at DESC NULLS LAST' : 'published_at DESC NULLS LAST';
 
+    // Also filter legacy rows without removing existing detail links.
+    const visible = `translation_status = 'completed'
+      AND coalesce(original_source_url, '') !~* '/(video|watch|fantasy)/'
+      AND coalesce(original_title, '') !~* '(fantasy basketball|nba bets|sportsbook|betting|game highlights|trade grades|trade tracker|poker)'
+      AND coalesce(translated_title, '') !~ '(投注|博彩|梦幻篮球|比赛集锦)'`;
     const countResult = await db.query(
-      `SELECT COUNT(*)::int AS total FROM news WHERE translation_status = 'completed'`
+      `SELECT COUNT(*)::int AS total FROM news WHERE ${visible}`
     );
     const total = countResult.rows[0]?.total ?? 0;
 
     const { rows } = await db.query(
       `SELECT id, original_author, author_avatar, translated_title, translated_content, published_at, images
        FROM news
-       WHERE translation_status = 'completed'
-       ORDER BY ${orderBy}
+       WHERE ${visible}
+       ORDER BY ${orderBy}, id
        LIMIT $1 OFFSET $2`,
       [limit, offset]
     );

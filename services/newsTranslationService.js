@@ -8,6 +8,7 @@ const db = require('../config/db');
 const openaiService = require('./openaiService');
 const logger = require('../utils/logger');
 
+let billingRetryAt = 0;
 const BATCH_SIZE = parseInt(process.env.NEWS_TRANSLATION_BATCH_SIZE || '5', 10);
 const DELAY_MS = parseInt(process.env.NEWS_TRANSLATION_DELAY_MS || '1000', 10);
 
@@ -72,6 +73,11 @@ async function translateOne(row) {
     return true;
   } catch (error) {
     logger.error({ component: 'newsTranslation', rowId: row.id, errorMessage: error.message }, 'Failed to translate');
+    if (error.response?.status === 402) {
+      // Leave the row pending. Probe one article after the cooldown.
+      billingRetryAt = Date.now() + 30 * 60 * 1000;
+      return false;
+    }
     await updateTranslation(row.id, null, 'failed', error.message);
     return false;
   }
@@ -92,6 +98,7 @@ async function runTranslation() {
     return { processed: 0, succeeded: 0, failed: 0 };
   }
 
+  if (Date.now() < billingRetryAt) return { processed: 0, succeeded: 0, failed: 0 };
   const pending = await getPendingNews(BATCH_SIZE);
   if (pending.length === 0) {
     return { processed: 0, succeeded: 0, failed: 0 };
@@ -105,6 +112,7 @@ async function runTranslation() {
     const ok = await translateOne(row);
     if (ok) succeeded++;
     else failed++;
+    if (Date.now() < billingRetryAt) break;
 
     if (DELAY_MS > 0) {
       await new Promise((r) => setTimeout(r, DELAY_MS));
@@ -112,7 +120,7 @@ async function runTranslation() {
   }
 
   logger.info({ component: 'newsTranslation', succeeded, failed }, 'Translation run complete');
-  return { processed: pending.length, succeeded, failed };
+  return { processed: succeeded + failed, succeeded, failed };
 }
 
 module.exports = {
