@@ -1,0 +1,17 @@
+[Unit]
+Description=Fill missing Swish postgame analysis (%i)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=swish
+Group=swish
+WorkingDirectory=/opt/swish-snapshots-1215
+EnvironmentFile=/etc/swish/api.env
+EnvironmentFile=/etc/swish/jobs.env
+Environment=NODE_ENV=production SWISH_RDS_FINALS=true SWISH_DB_POOL_MAX=3
+Environment="PGOPTIONS=-c search_path=swish_v1,public"
+ExecStart=/usr/local/bin/node scripts/swish/editorial.js %i
+TimeoutStartSec=12min
+NoNewPrivileges=true
+PrivateTmp=true

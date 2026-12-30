@@ -23,3 +23,12 @@
 | swish-league | 每 15 分钟检查排名、球队目录和赛季榜。复用现有表的刷新周期。 |
 
 检查 `systemctl list-timers "swish*"`、各 service 的 Result 和日志中的 attempts、written、failed。快照时间是开始抓取的时间，旧请求不能覆盖新结果。采集异常保留上次成功的内容。未同步的比赛日返回 503 SNAPSHOT_PENDING，确认无比赛返回 200 和空列表。个别球员上游尚无资料时使用 unavailable 标记，避免替换已有有效内容。赛季交替需核对 league_seasons 当前行、环境中的默认赛季及新阶段覆盖率。
+
+### Postgame coverage
+
+Install `systemd/swish-editorial@.service` and `systemd/swish-editorial@.timer` with `scripts/swish/editorial.js` and the matching `services/swishEditorial.js`. Enable the games and players timer instances. Each checks the previous Eastern slate at 03:15, 05:15 and 08:15 America/New_York, independently of app traffic.
+
+- games checks final games and uses the same reviewed revisions, stored AI and generation path as the summary API.
+- players selects the top ten by GIS from final games and checks for persisted briefs after generation. A fallback sentence does not count as a saved brief.
+- A nonempty missing list causes a failed unit result. Inspect the journal and API2D status before manually starting a failed instance. The next scheduled pass reads existing rows before requesting missing keys. No schema changes or push tasks.
+- To stop scheduled generation, disable both timer instances with --now. Existing content remains in RDS.

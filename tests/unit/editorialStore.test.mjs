@@ -69,11 +69,11 @@ it('only enriches unsaved rows and never persists an unsupported contextual comp
   vi.stubEnv('SWISH_RDS_FINALS','true');
   ai.apiKey = 'mock';
   const context = ['2','3'].map(player_id => ({player_id,game_id:'9',pts:36,reb:6,ast:9,
-    fgm:12,tpm:7,threes:13,baskets:40,previous:[20,22,17,19,23]}));
+    fgm:12,tpm:7,fga:19,fta:6,team_pts:114,team_fga:90,team_fta:20,previous:[20,22,17,19,23]}));
   const records = [{content_key:'brief:9:1',body:'已存',saved_at}];
   const client = mockDb(records,[],context);
   const fetch = vi.fn().mockResolvedValue({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{
-    content:'["此前5次出场场均20.2分，这场光是三分就拿了21分。","此前5次出场场均36分，本场只拿到9分。"]'
+    content:'["此前5次出场场均20.2分，本场36分，比此前场均多15.8分，真实命中率83.2%。","此前5次出场场均36分，本场只拿到9分。"]'
   }}]})});
   vi.stubGlobal('fetch',fetch);
   const rows = [1,2,3].map(id => ({competitionId:9,id,stats:{points:36,rebounds:6,assists:9,
@@ -81,13 +81,13 @@ it('only enriches unsaved rows and never persists an unsupported contextual comp
   const result = await editor.briefs(rows);
   expect(result[0].insight).toBe('已存');
   expect(result[1].insight).toContain('此前5次出场场均20.2分');
-  expect(result[2].insight).toContain('全队命中13记三分，他投进7记，队友合计6记');
+  expect(result[2].insight).toContain('此前5次出场场均20.2分，本场36分，比此前场均多15.8分');
   expect(records.map(r=>r.content_key)).toEqual(['brief:9:1','brief:9:2']);
   const [sql,args] = client.query.mock.calls.find(([query])=>query.includes('recent.previous'));
   expect(sql).toContain('prev.start_at < g.start_at');
   expect(args).toEqual([[9,9],[2,3]]);
   const prompt = JSON.parse(fetch.mock.calls[0][1].body).messages[0].content;
-  expect(prompt).toContain('全队40个运动战进球，他投进12球、助攻9球，直接参与21球');
+  expect(prompt).toContain('承担全队21.1%的投篮出手，拿下全队31.6%的得分');
   await editor.briefs(rows.slice(0,2));
   expect(fetch).toHaveBeenCalledTimes(1);
 });

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Swish postgame coverage (%i)
+
+[Timer]
+OnCalendar=*-*-* 03,05,08:15:00 America/New_York
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
